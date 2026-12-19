@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -330,10 +332,15 @@ func TestValidateRequiredParams(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = validateToolArguments(tt.args, validator)
+			raw, err := json.Marshal(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = decodeToolArguments(raw, validator)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
+				var invalid *invalidArgumentsError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("expected *invalidArgumentsError, got %v", err)
 				}
 				if tt.errSubstr != "" && !strings.Contains(err.Error(), tt.errSubstr) {
 					t.Fatalf("expected error containing %q, got %q", tt.errSubstr, err.Error())
@@ -921,5 +928,23 @@ func TestExecuteToolOutputStaysOneLine(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), `line1\nline2`) {
 		t.Errorf("log = %q, want the newlines \n-escaped inside the value", logBuf.String())
+	}
+}
+
+// TestDecodeToolArgumentsMalformed: a payload that is not a single JSON
+// object is a plain (malformed) error, never an *invalidArgumentsError — the
+// MCP handler maps the two to a protocol error vs. a tool result.
+func TestDecodeToolArgumentsMalformed(t *testing.T) {
+	t.Parallel()
+	validator, err := resolveInputSchema(buildInputSchema(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`[1]`, `{"a":1} {}`, `"x"`} {
+		_, err := decodeToolArguments(json.RawMessage(raw), validator)
+		var invalid *invalidArgumentsError
+		if err == nil || errors.As(err, &invalid) {
+			t.Errorf("decodeToolArguments(%s) = %v, want a malformed-payload error", raw, err)
+		}
 	}
 }

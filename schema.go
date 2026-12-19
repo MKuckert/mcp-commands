@@ -106,11 +106,27 @@ func resolveInputSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
 	return resolved, nil
 }
 
-func validateToolArguments(args map[string]any, schema *jsonschema.Schema) error {
-	if err := schema.Validate(args); err != nil {
-		return fmt.Errorf("invalid tool arguments: %w", err)
+// invalidArgumentsError is a well-formed arguments object that violates the
+// tool's input schema. Callers report it as a tool result, unlike a
+// malformed payload, which is a request/usage error.
+type invalidArgumentsError struct{ err error }
+
+func (e *invalidArgumentsError) Error() string { return "invalid tool arguments: " + e.err.Error() }
+func (e *invalidArgumentsError) Unwrap() error { return e.err }
+
+// decodeToolArguments is the argument contract shared by the MCP handler and
+// --call-tool: parse the raw JSON object (parseToolArguments), then validate
+// it against the tool's input schema. A schema violation is returned as
+// *invalidArgumentsError; any other error means the payload was malformed.
+func decodeToolArguments(raw json.RawMessage, schema *jsonschema.Schema) (map[string]any, error) {
+	args, err := parseToolArguments(raw)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if err := schema.Validate(args); err != nil {
+		return nil, &invalidArgumentsError{err: err}
+	}
+	return args, nil
 }
 
 func mustJSONMarshal(v any) json.RawMessage {

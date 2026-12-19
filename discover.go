@@ -18,9 +18,17 @@ const (
 	scanTimeoutPrefix     = "Timeout:"
 )
 
+// paramType is a declared parameter type: one of the keys of paramTypes.
+type paramType string
+
+// paramTypes is the accepted set of frontmatter parameter types (anything
+// else on a Param: annotation is skipped with a warning), each mapped to its
+// short form in a --list-tools signature.
+var paramTypes = map[paramType]string{"string": "str", "number": "num", "boolean": "bool"}
+
 type paramSpec struct {
-	Name        string // validated against argumentKeyPattern
-	Type        string // "string" | "number" | "boolean"
+	Name        string    // validated against argumentKeyPattern
+	Type        paramType // a paramTypes key
 	Required    bool
 	Description string
 }
@@ -209,10 +217,6 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 	return description, params, timeout, nil
 }
 
-// paramTypes is the accepted set of frontmatter parameter types. Anything
-// else on a Param: annotation is skipped with a warning.
-var paramTypes = map[string]bool{"string": true, "number": true, "boolean": true}
-
 // warnParam logs the single warning shape shared by every rejected
 // Param: annotation variant.
 func warnParam(filePath, reason, fullLine string, log *slog.Logger) {
@@ -247,7 +251,7 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 	}
 
 	name := tokens[0]
-	paramType := tokens[1]
+	typ := paramType(tokens[1])
 	requiredToken := tokens[2]
 
 	// Validate name against argumentKeyPattern
@@ -257,8 +261,8 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 	}
 
 	// Validate type
-	if !paramTypes[paramType] {
-		warnParam(filePath, fmt.Sprintf("type must be string, number, or boolean, got %q", paramType), fullLine, log)
+	if _, ok := paramTypes[typ]; !ok {
+		warnParam(filePath, fmt.Sprintf("type must be string, number, or boolean, got %q", typ), fullLine, log)
 		return paramSpec{}, fmt.Errorf("invalid type")
 	}
 
@@ -276,7 +280,7 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 
 	return paramSpec{
 		Name:        name,
-		Type:        paramType,
+		Type:        typ,
 		Required:    required,
 		Description: description,
 	}, nil

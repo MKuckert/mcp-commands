@@ -13,18 +13,10 @@ const (
 )
 
 // listParamDecl renders one parameter for a tool signature: key:shorttype if
-// required, [key:shorttype] if optional. Short types: string→str,
-// number→num, boolean→bool.
+// required, [key:shorttype] if optional. Short types come from paramTypes
+// (string→str, number→num, boolean→bool).
 func listParamDecl(p paramSpec) string {
-	short := p.Type
-	switch p.Type {
-	case "string":
-		short = "str"
-	case "number":
-		short = "num"
-	case "boolean":
-		short = "bool"
-	}
+	short := paramTypes[p.Type]
 	if p.Required {
 		return p.Name + ":" + short
 	}
