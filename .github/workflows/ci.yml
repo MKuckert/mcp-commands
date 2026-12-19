@@ -22,14 +22,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           # PR head commit (not the merge commit) so coverage line numbers
           # map correctly to the diff (GitHub code-coverage docs).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "stable"
 
@@ -45,7 +45,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: go test ./... -coverprofile=coverage.out
 
-      - name: Coverage report and gate
+      # Computed once; the gate and the PR comment consume the step outputs.
+      - name: Coverage report
+        id: coverage
         if: matrix.os == 'ubuntu-latest'
         run: |
           set -euo pipefail
@@ -55,22 +57,35 @@ jobs:
           # prod.go is the documented, structurally-uncoverable remainder
           # (real TTY, os.Exit); the gate measures the rest of the package.
           excl=$(awk -F' ' '/^mode:/{next} {split($1, r, ":"); f = r[1]; sub(/.*\//, "", f); if (f == "prod.go") next; s += $2; if ($3 > 0) c += $2} END {printf "%.1f", 100 * c / s}' coverage.out)
+          gate=$(awk -v c="$excl" 'BEGIN { print (c < 80) ? "❌ below gate" : "✅ pass" }')
           echo "coverage: ${total}% total, ${excl}% excluding prod.go (gate: 80%)"
-          awk -v c="$excl" 'BEGIN { exit (c < 80) }'
+          {
+            echo "total=$total"
+            echo "excl=$excl"
+            echo "gate=$gate"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Coverage gate
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          EXCL: ${{ steps.coverage.outputs.excl }}
+        run: |
+          awk -v c="$EXCL" 'BEGIN { exit (c < 80) }' \
+            || { echo "::error::coverage ${EXCL}% excluding prod.go is below the 80% gate"; exit 1; }
 
       # Free-plan replacement for the GitHub Code Quality bot (that feature
       # requires a paid Team/Enterprise plan): post the coverage totals as a
       # PR comment. Fork PRs get a read-only token, so skip those;
       # !cancelled() keeps the (failing) summary posted on gate failure.
       - name: Post coverage summary to PR
-        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !cancelled()
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.coverage.outcome == 'success' && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
+          total: ${{ steps.coverage.outputs.total }}
+          excl: ${{ steps.coverage.outputs.excl }}
+          gate: ${{ steps.coverage.outputs.gate }}
         run: |
           set -euo pipefail
-          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%", "", $3); print $3}')
-          excl=$(awk -F' ' '/^mode:/{next} {split($1, r, ":"); f = r[1]; sub(/.*\//, "", f); if (f == "prod.go") next; s += $2; if ($3 > 0) c += $2} END {printf "%.1f", 100 * c / s}' coverage.out)
-          gate=$(awk -v c="$excl" 'BEGIN { print (c < 80) ? "❌ below gate" : "✅ pass" }')
 
           # The marker (an HTML comment, invisible in the UI) lets re-runs
           # update the existing summary in place instead of piling up one
@@ -81,10 +96,14 @@ jobs:
             echo "**Test coverage**: ${total}% of statements total · **${excl}%** excluding \`prod.go\` (uncoverable TTY/exit glue) · 80% gate: ${gate}"
           } > "$body_file"
 
+          # A failed lookup must not fail CI: a duplicate summary comment is
+          # the accepted cost. It is announced as a workflow warning, so
+          # the degraded path stays visible.
           existing=""
           for page in 1 2 3 4 5; do
             existing=$(gh api "repos/$GITHUB_REPOSITORY/issues/${{ github.event.pull_request.number }}/comments?per_page=100&page=$page" \
-              --jq '[.[] | select(.body | contains("<!-- mcp-commands-coverage -->")) | .id] | first // empty' || true)
+              --jq '[.[] | select(.body | contains("<!-- mcp-commands-coverage -->")) | .id] | first // empty' \
+              || echo "::warning::coverage comment lookup failed (page $page); a duplicate summary comment may be posted" >&2)
             [ -n "$existing" ] && break
           done
 
@@ -102,7 +121,7 @@ jobs:
         # !cancelled(): upload the report even when the gate step failed —
         # those are the runs where the artifact is most wanted.
         if: matrix.os == 'ubuntu-latest' && !cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage
           path: |
