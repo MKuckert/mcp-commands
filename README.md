@@ -450,13 +450,17 @@ Container (the included `Containerfile` wraps a prebuilt release binary; configu
 | `MCP_COMMANDS_DIR` | `/work` | Tool working directory |
 | `MCP_COMMANDS_SCRIPTS` | `/scripts` | Scripts directory |
 | `MCP_COMMANDS_TIMEOUT` | binary's 5m | Per-tool timeout, e.g. `5m` |
-| `MCP_COMMANDS_WATCH` | off | `1`/`true`/`yes` = hot-reload scripts |
+| `MCP_COMMANDS_WATCH` | off | `1`/`true`/`yes` (case-insensitive) = hot-reload scripts; empty = off; any other value is a startup error, like the binary's own boolean env vars |
 | `MCP_COMMANDS_API_KEY`, `MCP_COMMANDS_ALLOWED_ORIGINS`, `MCP_COMMANDS_ALLOW_ALL_ORIGINS`, `LOG_LEVEL` | — | The binary's native env vars, passed through |
 
 ```bash
 docker build -t mcp-commands .   # pin a release with --build-arg MCP_COMMANDS_VERSION=<version>, a platform with --platform linux/<amd64|arm64>
 docker run -p 8080:8080 -v ./my-scripts:/scripts -e MCP_COMMANDS_API_KEY=... mcp-commands
 ```
+
+With `--config` among the container arguments, the four defaults above (`0.0.0.0`, `8080`, `/work`, `/scripts`) are **not** passed: a flag always beats the file, so they would mask the file's `server.host`, `server.port`, `dir`, and `scripts`. Only the `MCP_COMMANDS_HOST`/`PORT`/`DIR`/`SCRIPTS` variables you actually set become flags. Mount the file and pass it, e.g. `docker run … -v ./mcp.jsonc:/etc/mcp.jsonc mcp-commands --config /etc/mcp.jsonc`.
+
+The image verifies the downloaded release archive against the release's `checksums.txt`. Its `HEALTHCHECK` probes the HTTP listener on `MCP_COMMANDS_HOST`/`MCP_COMMANDS_PORT` (any HTTP response, including a `401`, counts as alive); if the port comes only from a `--config` file, set `MCP_COMMANDS_PORT` to match or override the health check.
 
 The container only sees what you mount — for bridging the host toolchain into a sandbox, run the bare binary on the host over HTTP instead.
 
