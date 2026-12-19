@@ -35,8 +35,8 @@ func assertStripped(t *testing.T, in, got []byte, wantDoc string) {
 		t.Fatalf("length changed: got %d, want %d (offsets must be preserved)", len(got), len(in))
 	}
 	for i := 0; i < len(in); i++ {
-		if (in[i] == '\n') != (got[i] == '\n') {
-			t.Fatalf("newline positions changed at byte %d", i)
+		if (in[i] == '\n') != (got[i] == '\n') || (in[i] == '\r') != (got[i] == '\r') {
+			t.Fatalf("line-break positions changed at byte %d", i)
 		}
 	}
 	var doc any
@@ -78,6 +78,9 @@ func TestStripJSONCComments(t *testing.T) {
 		{name: "slash_in_string_kept", in: `{"a": "x // y /* z */"}`, wantDoc: `{"a": "x // y /* z */"}`},
 		{name: "escaped_quote_in_string", in: `{"a": "q\" // not a comment"}`, wantDoc: `{"a": "q\" // not a comment"}`},
 		{name: "comment_after_escaped_quote", in: `{"a": "q\""} // real comment`, wantDoc: `{"a": "q\""}`},
+		{name: "line_comment_cr_only", in: "// header\r{\"a\": 1} // tail\r", wantDoc: `{"a": 1}`},
+		{name: "line_comment_crlf", in: "// header\r\n{\"a\": 1}\r\n", wantDoc: `{"a": 1}`},
+		{name: "block_comment_multiline_cr", in: "{\"a\": /* one\rtwo */ 1}", wantDoc: `{"a": 1}`},
 		{name: "unterminated_block_errors", in: `{"a": /* oops`, wantErr: true},
 		{name: "block_open_at_eof_errors", in: `{"a": 1} /*`, wantErr: true},
 	}
