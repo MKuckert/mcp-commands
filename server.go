@@ -95,7 +95,7 @@ func run(ctx context.Context, env liveEnv, cfg serverConfig) error {
 	if cfg.watch {
 		watchCh := make(chan error, 1)
 		go func() {
-			watchCh <- watchTools(sigCtx, env, scriptsAbs, registry, tools)
+			watchCh <- watchTools(sigCtx, env, scriptsAbs, registry)
 		}()
 		watchDone = watchCh
 	}
@@ -148,7 +148,11 @@ func run(ctx context.Context, env liveEnv, cfg serverConfig) error {
 			env.log.Info("shutting down", "reason", reason)
 			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer shutdownCancel()
-			_ = serverHTTP.Shutdown(shutdownCtx)
+			if err := serverHTTP.Shutdown(shutdownCtx); err != nil {
+				// Typically the grace period expiring with requests (tool
+				// calls) still in flight: they are cut off, so say so.
+				env.log.Warn("HTTP server shutdown incomplete", "error", err)
+			}
 			close(shutdownDone)
 		}()
 

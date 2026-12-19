@@ -211,9 +211,8 @@ func (c corsConfig) enabled() bool { return len(c.origins) > 0 || c.allowAll }
 // non-match. Such values are protocol violations (a browser only sends a
 // serialized origin or "null"); rejecting them fails closed.
 func canonicalOrigin(origin string) string {
-	u, err := url.Parse(origin)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" ||
-		u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+	u, err := parseOrigin(origin)
+	if err != nil {
 		return ""
 	}
 	host := strings.ToLower(u.Hostname()) // browsers lowercase the host; Go does not
@@ -233,14 +232,17 @@ func canonicalOrigin(origin string) string {
 }
 
 // originSet returns the allowlist as a canonicalized map for membership
-// checks (see canonicalOrigin). A config entry that does not canonicalize
-// to a valid origin is dropped: it can never match a request header.
+// checks (see canonicalOrigin). Every entry was validated by resolveCORS, so
+// one that does not canonicalize is a programming error: panic rather than
+// silently serve a narrower allowlist than configured.
 func (c corsConfig) originSet() map[string]bool {
 	set := make(map[string]bool, len(c.origins))
 	for _, origin := range c.origins {
-		if canon := canonicalOrigin(origin); canon != "" {
-			set[canon] = true
+		canon := canonicalOrigin(origin)
+		if canon == "" {
+			panic(fmt.Sprintf("unvalidated CORS origin %q reached the handler", origin))
 		}
+		set[canon] = true
 	}
 	return set
 }
@@ -267,24 +269,25 @@ func parseBoolEnv(name, value string) (bool, error) {
 	}
 }
 
-// validateOrigin requires an exact http/https origin: a parsable URL with an
+// parseOrigin parses an exact http/https origin: a parsable URL with an
 // http or https scheme, a non-empty host, and no path, userinfo, query, or
-// fragment (https://host[:port] only).
-func validateOrigin(origin string) error {
+// fragment (https://host[:port] only). It is the single shape check behind
+// both configuration validation and request matching (canonicalOrigin).
+func parseOrigin(origin string) (*url.URL, error) {
 	u, err := url.Parse(origin)
 	if err != nil {
-		return fmt.Errorf("invalid origin %q: %v", origin, err)
+		return nil, fmt.Errorf("invalid origin %q: %v", origin, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("invalid origin %q: scheme must be http or https", origin)
+		return nil, fmt.Errorf("invalid origin %q: scheme must be http or https", origin)
 	}
 	if u.Hostname() == "" {
-		return fmt.Errorf("invalid origin %q: missing host", origin)
+		return nil, fmt.Errorf("invalid origin %q: missing host", origin)
 	}
 	if u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid origin %q: must be exactly scheme://host[:port]", origin)
+		return nil, fmt.Errorf("invalid origin %q: must be exactly scheme://host[:port]", origin)
 	}
-	return nil
+	return u, nil
 }
 
 // parseCSVOrigins splits flag/env origin input on commas, trims entries,
@@ -296,7 +299,7 @@ func parseCSVOrigins(raw string) ([]string, error) {
 		if part == "" {
 			continue
 		}
-		if err := validateOrigin(part); err != nil {
+		if _, err := parseOrigin(part); err != nil {
 			return nil, err
 		}
 		origins = append(origins, part)
@@ -330,6 +333,7 @@ func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins 
 				return corsConfig{}, err
 			}
 			allowAll = parsed
+			allowAllLabel = allowAllOriginsEnvVar
 		}
 	}
 
@@ -362,7 +366,7 @@ func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins 
 			return corsConfig{}, fmt.Errorf("config file server.allowed-origins and %s are mutually exclusive", allowAllLabel)
 		}
 		for _, o := range *fileOrigins {
-			if err := validateOrigin(o); err != nil {
+			if _, err := parseOrigin(o); err != nil {
 				return corsConfig{}, err
 			}
 			origins = append(origins, o)
@@ -371,7 +375,7 @@ func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins 
 		// Env input is CSV, same as the flag.
 		envRaw := os.Getenv(allowedOriginsEnvVar)
 		if len(strings.TrimSpace(envRaw)) > 0 && allowAll {
-			return corsConfig{}, fmt.Errorf("--allowed-origins and %s are mutually exclusive", allowAllLabel)
+			return corsConfig{}, fmt.Errorf("%s and %s are mutually exclusive", allowedOriginsEnvVar, allowAllLabel)
 		}
 		var err error
 		origins, err = parseCSVOrigins(envRaw)
@@ -448,14 +452,13 @@ func newCORSHandler(next http.Handler, log *slog.Logger, cfg corsConfig) http.Ha
 		if isPreflight { // preflight
 			// An allowed preflight is a routine record at DEBUG (N7).
 			args := []any{"origin", canonicalOrigin(origin), "maxAge", corsAllowMaxAge}
-			if achr := r.Header.Get("Access-Control-Request-Headers"); achr != "" {
+			achr := r.Header.Get("Access-Control-Request-Headers")
+			if achr != "" {
 				args = append(args, "requestHeaders", achr)
+				h.Set("Access-Control-Allow-Headers", achr)
 			}
 			log.Debug("CORS preflight allowed", args...)
 			h.Set("Access-Control-Allow-Methods", strings.Join(corsAllowedMethods, ", "))
-			if achr := r.Header.Get("Access-Control-Request-Headers"); achr != "" {
-				h.Set("Access-Control-Allow-Headers", achr)
-			}
 			h.Set("Access-Control-Max-Age", corsAllowMaxAge)
 			w.WriteHeader(http.StatusNoContent)
 			return // never call next for preflight

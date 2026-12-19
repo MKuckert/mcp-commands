@@ -48,7 +48,7 @@ func TestWatchTools(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(watchCtx, env, tmpDir, registry, []discoveredTool{{Name: "alpha", Path: scriptPath, Description: "alpha", Params: []paramSpec{}}})
+		done <- watchTools(watchCtx, env, tmpDir, registry)
 	}()
 
 	addedScriptPath := filepath.Join(tmpDir, "beta.sh")
@@ -124,7 +124,7 @@ func TestWatchToolsDetectsContentChanges(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(watchCtx, env, tmpDir, registry, []discoveredTool{{Name: "alpha", Path: scriptPath, Description: "alpha", Params: []paramSpec{}}})
+		done <- watchTools(watchCtx, env, tmpDir, registry)
 	}()
 
 	// Bounded write retries: a lost fsnotify event is recovered by the next
@@ -206,12 +206,12 @@ func TestWatchToolsSkipsIdenticalRescan(t *testing.T) {
 	defer cancel()
 	env := liveEnvFor(t, io.Discard, io.Discard)
 	go func() {
-		_ = watchTools(watchCtx, env, tmpDir, registry, initial)
+		_ = watchTools(watchCtx, env, tmpDir, registry)
 	}()
 
-	// The registry was pre-populated with the exact slice watchTools re-scans,
-	// so the startup replaceIfChanged is a no-op (same slice) and emits no
-	// notification: the baseline is zero by construction.
+	// The registry was pre-populated with the exact set the rescan finds, so
+	// watchTools itself registers nothing at startup: the baseline is zero
+	// by construction.
 	baseline := changed.Load()
 
 	// No-op touches: same content → identical set → must be skipped. Bounded
@@ -294,7 +294,7 @@ func TestWatchToolsDetectsTimeoutChanges(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(watchCtx, env, tmpDir, registry, []discoveredTool{{Name: "alpha", Path: scriptPath, Description: "alpha", Params: []paramSpec{}}})
+		done <- watchTools(watchCtx, env, tmpDir, registry)
 	}()
 
 	// Hot reload: editing only the Timeout: line re-registers the tool.
@@ -445,7 +445,7 @@ func TestWatchToolsWatchedDirDeleted(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(ctx, env, tmpDir, registry, nil)
+		done <- watchTools(ctx, env, tmpDir, registry)
 	}()
 
 	// Let the watcher goroutine finish NewWatcher/Add before the deletion,
@@ -645,10 +645,7 @@ func TestWatchToolsRemovesDeletedTool(t *testing.T) {
 	env := liveEnvFor(t, io.Discard, io.Discard)
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(watchCtx, env, tmpDir, registry, []discoveredTool{
-			{Name: "alpha", Path: alphaPath, Description: "alpha", Params: []paramSpec{}},
-			{Name: "beta", Path: betaPath, Description: "beta", Params: []paramSpec{}},
-		})
+		done <- watchTools(watchCtx, env, tmpDir, registry)
 	}()
 
 	// Bounded remove retries: a lost fsnotify event is recovered by the next
@@ -742,7 +739,7 @@ func TestWatchToolsChangeBeforeWatcherReady(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(ctx, env, tmpDir, registry, tools)
+		done <- watchTools(ctx, env, tmpDir, registry)
 	}()
 	defer cancel()
 
@@ -778,7 +775,7 @@ func TestWatchToolsDeletedDirRecreated(t *testing.T) {
 	registry.replace(tools)
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(ctx, env, tmpDir, registry, tools)
+		done <- watchTools(ctx, env, tmpDir, registry)
 	}()
 	defer cancel()
 
@@ -949,7 +946,7 @@ func TestWatchToolsSymlinkTargetEditNotWatched(t *testing.T) {
 	registry.replace(tools)
 	done := make(chan error, 1)
 	go func() {
-		done <- watchTools(ctx, env, scriptsDir, registry, tools)
+		done <- watchTools(ctx, env, scriptsDir, registry)
 	}()
 	defer cancel()
 

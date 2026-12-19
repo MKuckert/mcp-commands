@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -552,7 +553,9 @@ func TestResolveCORS(t *testing.T) {
 		{name: "contradiction_reported_before_bad_origin", flag: "notaurl", allowAllFlag: true, allowAllSet: true,
 			wantErr: true, errSubstr: "mutually exclusive"},
 		{name: "env_origins_and_env_allow_all", originsEnv: "https://a.example", allowAllEnv: "1", wantErr: true,
-			errSubstr: "mutually exclusive"},
+			errSubstr: "MCP_COMMANDS_ALLOWED_ORIGINS and MCP_COMMANDS_ALLOW_ALL_ORIGINS are mutually exclusive"},
+		{name: "env_origins_and_flag_allow_all_names_sources", originsEnv: "https://a.example", allowAllFlag: true, allowAllSet: true,
+			wantErr: true, errSubstr: "MCP_COMMANDS_ALLOWED_ORIGINS and --allow-all-origins are mutually exclusive"},
 		{name: "malformed_not_a_url", flag: "notaurl", wantErr: true},
 		{name: "malformed_missing_host", flag: "https://", wantErr: true},
 		{name: "malformed_scheme", flag: "ftp://x.example", wantErr: true},
@@ -587,7 +590,7 @@ func TestResolveCORS(t *testing.T) {
 		{name: "flag_origins_and_file_allow_all", flag: "https://f.example",
 			fileAllowAll: boolPtr(true), wantErr: true, errSubstr: "mutually exclusive"},
 		{name: "file_origins_and_env_allow_all", fileOrigins: &[]string{"https://f.example"},
-			allowAllEnv: "1", wantErr: true, errSubstr: "mutually exclusive"},
+			allowAllEnv: "1", wantErr: true, errSubstr: "config file server.allowed-origins and MCP_COMMANDS_ALLOW_ALL_ORIGINS are mutually exclusive"},
 		{name: "file_origins_and_file_allow_all_names_config", fileOrigins: &[]string{"https://f.example"},
 			fileAllowAll: boolPtr(true), wantErr: true,
 			errSubstr: "config file server.allowed-origins and config file server.allow-all-origins are mutually exclusive"},
@@ -1290,4 +1293,17 @@ func TestCORSHandlerPreflightLogging(t *testing.T) {
 			t.Errorf("log = %q, want nothing for an origin-less preflight", got)
 		}
 	})
+}
+
+// TestOriginSetPanicsOnUnvalidatedOrigin: resolveCORS validates every origin,
+// so an invalid one reaching the handler is a bug — it must fail loudly, not
+// silently shrink the allowlist.
+func TestOriginSetPanicsOnUnvalidatedOrigin(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if r := recover(); r == nil || !strings.Contains(fmt.Sprint(r), "not-an-origin") {
+			t.Errorf("originSet must panic naming the origin, got %v", r)
+		}
+	}()
+	corsConfig{origins: []string{"https://ok.example", "not-an-origin"}}.originSet()
 }
