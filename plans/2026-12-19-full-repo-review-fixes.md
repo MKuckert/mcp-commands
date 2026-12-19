@@ -70,3 +70,17 @@ are reviewed statically (no container runtime in the sandbox).
 ## Progress log
 
 - 2026-12-19: plan created.
+- 2026-12-19: all code/doc units landed on the branch (S1–S5, M1–M13, P1–P8,
+  X1, X3–X5). Notes:
+  - S4 tightens the container's `MCP_COMMANDS_WATCH`: `0`/`false`/`no` were
+    accepted as "off" and are now startup errors, matching the binary.
+  - M12 (shutdown WARN) has no automated test: the 5 s grace period is a
+    constant, and forcing an incomplete shutdown would need a hanging request.
+  - X4/P6/P7 (Containerfile, entrypoint, healthcheck) were verified
+    statically, plus an entrypoint run against a stubbed binary; no container
+    runtime in the sandbox. CI now shellchecks `container/*.sh`.
+  - Full suite green except `TestWatchToolsSymlinkTargetEditNotWatched`,
+    which also fails on unmodified `main` under macOS (kqueue), so it is not
+    caused by this branch.
+  - The GitHub issues for Data Clumps, X2 and X6 are drafted but could not be
+    filed from the sandbox (no `gh` config access); the user files them.
