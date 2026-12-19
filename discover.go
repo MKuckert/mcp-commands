@@ -53,13 +53,19 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 		}
 
 		filePath := filepath.Join(scriptsDir, entry.Name())
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		// An entry that cannot be resolved or inspected (a broken symlink, a
+		// permission-denied target) would otherwise vanish from the tool set
+		// without a trace: warn and name the tool that is now missing.
 		resolvedPath, err := filepath.EvalSymlinks(filePath)
 		if err != nil {
+			log.Warn("skipping tool: cannot resolve script path (broken symlink?)", "file", entry.Name(), "name", name, "error", err)
 			continue
 		}
 
 		fileInfo, err := os.Stat(resolvedPath)
 		if err != nil {
+			log.Warn("skipping tool: cannot stat script", "file", entry.Name(), "name", name, "error", err)
 			continue
 		}
 
@@ -67,8 +73,14 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 			continue
 		}
 
-		description, params, timeout := extractFrontmatter(resolvedPath, log)
-		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		description, params, timeout, err := extractFrontmatter(resolvedPath, log)
+		if err != nil {
+			// Registering it with an empty description and no params would
+			// advertise placeholder metadata for a script that is likely
+			// not runnable either.
+			log.Warn("skipping tool: cannot read script", "file", entry.Name(), "name", name, "error", err)
+			continue
+		}
 
 		// Name collisions (a.sh and a.py both register as "a") are first-
 		// wins in ReadDir (i.e. filename) order, with a loud warning — the
@@ -133,13 +145,14 @@ func isWindowsExecutable(name string) bool {
 // and the first Timeout: value. First-occurrence wins: `timeoutSeen` is set
 // on the first Timeout: line even when it is invalid (which logs a warning
 // record and yields nil, so the global applies), so later valid values are
-// ignored. nil when undeclared, &0 for NONE/0. An unreadable file yields
-// zero values. A line exceeding the scanner buffer aborts the scan early and
-// logs a warning record; the metadata read so far is returned.
-func extractFrontmatter(filePath string, log *slog.Logger) (description string, params []paramSpec, timeout *time.Duration) {
+// ignored. nil when undeclared, &0 for NONE/0. An unreadable file returns
+// an error (the caller skips the tool). A line exceeding the scanner buffer
+// aborts the scan early and logs a warning record; the metadata read so far
+// is returned.
+func extractFrontmatter(filePath string, log *slog.Logger) (description string, params []paramSpec, timeout *time.Duration, err error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", []paramSpec{}, nil
+		return "", nil, nil, err
 	}
 	defer file.Close()
 
@@ -193,7 +206,7 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 		log.Warn("frontmatter is incomplete; using the metadata read so far", "file", filePath, "error", err)
 	}
 
-	return description, params, timeout
+	return description, params, timeout, nil
 }
 
 // paramTypes is the accepted set of frontmatter parameter types. Anything

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -242,7 +243,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Description: no timeout\necho hi\n")
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout != nil {
 			t.Errorf("expected nil timeout for absent Timeout:, got %v", *timeout)
 		}
@@ -252,7 +253,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Timeout: 30s\necho hi\n")
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout == nil || *timeout != 30*time.Second {
 			t.Errorf("expected pointer to 30s, got %#v", timeout)
 		}
@@ -262,7 +263,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Timeout: NONE\necho hi\n")
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout == nil || *timeout != 0 {
 			t.Errorf("expected pointer to 0 for NONE, got %#v", timeout)
 		}
@@ -272,7 +273,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Timeout: 0s\necho hi\n")
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout == nil || *timeout != 0 {
 			t.Errorf("expected pointer to 0 for 0s, got %#v", timeout)
 		}
@@ -284,7 +285,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 
 		// Capture the stderr warning emitted for the invalid value.
 		var buf bytes.Buffer
-		_, _, timeout := extractFrontmatter(path, testLogger(&buf))
+		_, _, timeout := mustExtractFrontmatter(t, path, testLogger(&buf))
 
 		if timeout != nil {
 			t.Errorf("expected nil timeout for invalid value, got %v", *timeout)
@@ -302,7 +303,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Timeout: bogus\n# Param: name string required \"the name\"\necho hi\n")
 
 		// Suppress the warning (discard logger); assert scan continuity.
-		desc, params, timeout := extractFrontmatter(path, testDiscardLogger)
+		desc, params, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 
 		if timeout != nil {
 			t.Errorf("expected nil timeout for invalid value, got %v", *timeout)
@@ -316,7 +317,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		tmpDir := t.TempDir()
 		path := writeTimeoutScript(t, tmpDir, "#!/bin/bash\n# Timeout: 30s\n# Timeout: 5m\necho hi\n")
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout == nil || *timeout != 30*time.Second {
 			t.Errorf("expected first occurrence (30s), got %#v", timeout)
 		}
@@ -331,7 +332,7 @@ func TestExtractFrontmatterTimeout(t *testing.T) {
 		lines = append(lines, "# Timeout: 30s", "echo done")
 		path := writeTimeoutScript(t, tmpDir, strings.Join(lines, "\n"))
 
-		_, _, timeout := extractFrontmatter(path, testDiscardLogger)
+		_, _, timeout := mustExtractFrontmatter(t, path, testDiscardLogger)
 		if timeout != nil {
 			t.Errorf("expected nil timeout for line beyond scan window, got %v", *timeout)
 		}
@@ -371,7 +372,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 3 {
 			t.Errorf("Expected 3 params, got %d", len(params))
@@ -407,7 +408,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 0 {
 			t.Errorf("Expected 0 params, got %d", len(params))
@@ -426,7 +427,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		// Only the valid param should be extracted
 		if len(params) != 1 {
@@ -449,7 +450,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 1 {
 			t.Errorf("Expected 1 valid param, got %d", len(params))
@@ -471,7 +472,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 1 {
 			t.Errorf("Expected 1 valid param, got %d", len(params))
@@ -492,7 +493,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 1 {
 			t.Errorf("Expected 1 param, got %d", len(params))
@@ -514,7 +515,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 1 {
 			t.Errorf("Expected 1 valid param, got %d", len(params))
@@ -542,7 +543,7 @@ echo "Hello"
 			t.Fatalf("Failed to create test script: %v", err)
 		}
 
-		_, params, _ := extractFrontmatter(scriptPath, testDiscardLogger)
+		_, params, _ := mustExtractFrontmatter(t, scriptPath, testDiscardLogger)
 
 		if len(params) != 1 {
 			t.Errorf("Expected 1 param (beyond window ignored), got %d", len(params))
@@ -748,7 +749,7 @@ func TestExtractFrontmatterOversizedLine(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	desc, params, _ := extractFrontmatter(path, testLogger(&buf))
+	desc, params, _ := mustExtractFrontmatter(t, path, testLogger(&buf))
 
 	if desc != "captured" {
 		t.Errorf("description read before the oversized line lost, got %q", desc)
@@ -780,12 +781,83 @@ func TestExtractFrontmatterScanWindowBoundary(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 
-	_, params, _ := extractFrontmatter(path, testDiscardLogger)
+	_, params, _ := mustExtractFrontmatter(t, path, testDiscardLogger)
 
 	if len(params) != 1 {
 		t.Fatalf("expected 1 param, got %d: %#v", len(params), params)
 	}
 	if params[0].Name != "inside" {
 		t.Errorf("expected the line-30 param, got %q", params[0].Name)
+	}
+}
+
+// mustExtractFrontmatter is extractFrontmatter for readable test fixtures:
+// an open error fails the test instead of being threaded through every case.
+func mustExtractFrontmatter(t *testing.T, path string, log *slog.Logger) (string, []paramSpec, *time.Duration) {
+	t.Helper()
+	desc, params, timeout, err := extractFrontmatter(path, log)
+	if err != nil {
+		t.Fatalf("extractFrontmatter(%s): %v", path, err)
+	}
+	return desc, params, timeout
+}
+
+// TestDiscoverWarnsOnBrokenSymlink: a dangling link is skipped loudly — the
+// warning names the entry and the tool that is now missing.
+func TestDiscoverWarnsOnBrokenSymlink(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need elevated privileges on Windows")
+	}
+	tmpDir := t.TempDir()
+	if err := os.Symlink(filepath.Join(tmpDir, "missing.sh"), filepath.Join(tmpDir, "ghost.sh")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	var buf bytes.Buffer
+	tools, err := discoverTools(tmpDir, testLogger(&buf))
+	if err != nil {
+		t.Fatalf("discoverTools: %v", err)
+	}
+	if len(tools) != 0 {
+		t.Fatalf("broken symlink must not register a tool, got %+v", tools)
+	}
+	for _, want := range []string{"WARN", "cannot resolve script path", "file=ghost.sh", "name=ghost"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("warning %q missing %q", buf.String(), want)
+		}
+	}
+}
+
+// TestDiscoverSkipsUnreadableScript: an executable the server cannot read
+// is not registered with placeholder metadata; the skip is a warning.
+func TestDiscoverSkipsUnreadableScript(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits do not gate reads on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses read permission checks")
+	}
+	tmpDir := t.TempDir()
+	writeScript(t, filepath.Join(tmpDir, "ok.sh"), "#!/bin/sh\n# Description: readable\n")
+	locked := filepath.Join(tmpDir, "locked.sh")
+	writeScript(t, locked, "#!/bin/sh\n# Description: hidden\n")
+	if err := os.Chmod(locked, 0o111); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	var buf bytes.Buffer
+	tools, err := discoverTools(tmpDir, testLogger(&buf))
+	if err != nil {
+		t.Fatalf("discoverTools: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "ok" {
+		t.Fatalf("want only the readable tool, got %+v", tools)
+	}
+	for _, want := range []string{"WARN", "cannot read script", "file=locked.sh", "name=locked"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("warning %q missing %q", buf.String(), want)
+		}
 	}
 }
