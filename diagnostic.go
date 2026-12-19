@@ -22,7 +22,7 @@ var serverModeFlagNames = []string{"host", "port", "api-key", "api-key-file", "t
 // the process exits after the diagnostic completes, except the live
 // --list-tools --watch mode, which runs until SIGINT/SIGTERM. Result content
 // goes to stdout; warnings and operational errors go to stderr.
-func runDiagnostic(env liveEnv, diag diagnostic) int {
+func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 	if len(diag.ignoredFlags) > 0 {
 		env.log.Warn("ignoring server-mode flags in diagnostic mode", "flags", strings.Join(diag.ignoredFlags, ", "))
 	}

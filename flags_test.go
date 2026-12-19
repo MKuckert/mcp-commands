@@ -541,3 +541,29 @@ func TestFlagParseErrorUnwrap(t *testing.T) {
 		t.Errorf("Error() = %q, want it to contain %q", err.Error(), "inner failure")
 	}
 }
+
+// TestFlagOrFile pins the flag > config file rule every server key shares:
+// an explicitly set flag always wins (even at its zero value), an unset flag
+// yields to a present file key, and an absent key keeps the flag default.
+func TestFlagOrFile(t *testing.T) {
+	t.Parallel()
+	filePort := 9000
+	for _, tc := range []struct {
+		name         string
+		flagSet      bool
+		file         *int
+		want         int
+		wantFromFile bool
+	}{
+		{name: "set_flag_wins", flagSet: true, file: &filePort, want: 0},
+		{name: "unset_flag_yields_to_file", flagSet: false, file: &filePort, want: 9000, wantFromFile: true},
+		{name: "absent_key_keeps_flag", flagSet: false, file: nil, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, fromFile := flagOrFile(0, tc.flagSet, tc.file)
+			if got != tc.want || fromFile != tc.wantFromFile {
+				t.Errorf("flagOrFile = (%d, %v), want (%d, %v)", got, fromFile, tc.want, tc.wantFromFile)
+			}
+		})
+	}
+}
