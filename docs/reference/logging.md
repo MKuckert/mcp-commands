@@ -42,21 +42,22 @@ minimum level emitted: `trace`, `debug`, `info` (default), `warn`, `error`.
   watch loop sees (`path`, `op`, `valid`), each rescan that changes the tool
   set (the `added`/`removed`/`changed` names), watch reattach attempts, every
   completed tool call (tool, path, command, exit code, output byte counts,
-  duration, `truncated`, the client's arguments JSON — bounded to **64 KiB**
-  with a `…` marker, and — when the request carries it — the calling client's
+  duration, `truncated`, the client's arguments JSON — the command line and
+  the arguments JSON each bounded to **64 KiB** with a `…` marker, and — when the request carries it — the calling client's
   name and version), and allowed CORS preflights.
 - **`trace`** — the raw material: for every tool call, the full stdout and
   stderr of the script, capped at **1 MiB each** with a `truncated` marker in
   the record — everything a client could have seen, verbatim — plus the raw
-  request params (uncapped; the `WARN`/`DEBUG` copies are bounded). Note a
+  request params and command line (uncapped; the `WARN`/`DEBUG` copies are
+  bounded). Note a
   *failed* call writes that output in two records (the `WARN` and its `TRACE`
   pair), so expect up to ~4 MiB of log per failed call at this level.
 
 ## Failed tool calls
 
 The record pair for a failing call (`WARN` at the default level, `TRACE` at
-`trace`) — the `TRACE` record carries the same fields, with `params` raw (the
-`WARN` copy is bounded to 1 KiB):
+`trace`) — the `TRACE` record carries the same fields, with `command` and
+`params` raw (the `WARN` copies are each bounded to 1 KiB):
 
 ```
 WARN@18:02:11 tool call failed | tool=render path=/scripts/render.sh command="/scripts/render.sh" exitCode=1 stdoutBytes=0 stderrBytes=5 duration=1.2s truncated=false params={"size":"large"} reason=nonzero-exit stdout= stderr="boom\n"

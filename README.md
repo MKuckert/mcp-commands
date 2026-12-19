@@ -116,6 +116,8 @@ The server validates arguments against the tool's published JSON Schema **before
 
 Arguments are passed directly to the subprocess via `exec` — no shell is involved, so there is no shell injection.
 
+Scripts inherit the server's environment **except `MCP_COMMANDS_API_KEY`**: the bearer token guards the server and is never handed to a tool (or anything it spawns).
+
 ### Output and Trust
 
 The script's stdout and stderr are returned wrapped in `<stdout>`/`<stderr>` tags so the LLM can tell the streams apart. Combined output is capped at **1 MiB**, with a trailing truncation notice when the cap is exceeded.

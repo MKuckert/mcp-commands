@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"os"
 	"os/exec"
 	"reflect"
 	"sort"
@@ -19,7 +21,8 @@ import (
 
 const maxToolOutputBytes = 1 << 20
 
-// maxWarnParamsBytes caps the client's raw params JSON on any WARN record —
+// maxWarnParamsBytes caps the client's raw params JSON (and the command line
+// that embeds the same values) on any WARN record —
 // the N4 tool-call failure (including start-failed, execute.go) and the N5
 // validation rejection (registry.go). WARN is emitted at the default level,
 // so a hostile peer's 10 MiB payload must not reach the log verbatim; a
@@ -216,10 +219,6 @@ func boundLogValue(s string, max int) string {
 	return s[:cut] + "\u2026"
 }
 
-// boundIdentityField bounds one client-identity field (name/version) to
-// maxIdentityFieldBytes.
-func boundIdentityField(s string) string { return boundLogValue(s, maxIdentityFieldBytes) }
-
 // identityAttrs renders the calling client's name and version (from the SDK's
 // req.ClientInfo()) as bounded record fields. It returns nil when the identity
 // is unavailable — ClientInfo() returned nil, or both fields are empty — so
@@ -229,13 +228,62 @@ func identityAttrs(info *mcp.Implementation) []any {
 		return nil
 	}
 	var attrs []any
-	if name := boundIdentityField(info.Name); name != "" {
+	if name := boundLogValue(info.Name, maxIdentityFieldBytes); name != "" {
 		attrs = append(attrs, "clientName", name)
 	}
-	if version := boundIdentityField(info.Version); version != "" {
+	if version := boundLogValue(info.Version, maxIdentityFieldBytes); version != "" {
 		attrs = append(attrs, "clientVersion", version)
 	}
 	return attrs
+}
+
+// toolEnv returns the environment a tool subprocess runs with: the server's
+// own, minus the HTTP bearer token. A tool (or anything it spawns) has no use
+// for the credential that guards the server, and a script that dumps its
+// environment would otherwise hand it to the client. Matched
+// case-insensitively, as Windows environment names are.
+func toolEnv(environ []string) []string {
+	env := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if key, _, _ := strings.Cut(kv, "="); strings.EqualFold(key, apiKeyEnvVar) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+// unboundedLogValue is the boundLogValue cap for TRACE records, which carry
+// client-controlled values verbatim.
+const unboundedLogValue = math.MaxInt
+
+// toolCallRecord is the field set shared by every record of one tool call.
+// The two client-controlled fields — the command line (it embeds every
+// argument value) and the raw params JSON — are bounded per record level by
+// attrs: WARN ≤ maxWarnParamsBytes, DEBUG ≤ maxDebugParamsBytes, TRACE raw.
+// An oversized argument (e.g. one that makes exec fail with E2BIG) therefore
+// cannot write a multi-megabyte record at the default level.
+type toolCallRecord struct {
+	tool, path      string
+	command, params string
+	outcome         []any // exitCode … identity, between command and params
+}
+
+// attrs renders the record fields in their documented order with the
+// client-controlled fields cut to max bytes.
+func (r toolCallRecord) attrs(max int) []any {
+	attrs := make([]any, 0, 8+len(r.outcome))
+	attrs = append(attrs, "tool", r.tool, "path", r.path, "command", boundLogValue(r.command, max))
+	attrs = append(attrs, r.outcome...)
+	return append(attrs, "params", boundLogValue(r.params, max))
+}
+
+// logFailed emits the failed-call record pair (N4): the WARN record at the
+// default level with bounded command/params, and its TRACE twin with both
+// raw. failure carries the reason and output fields, identical in both.
+func (r toolCallRecord) logFailed(ctx context.Context, log *slog.Logger, failure ...any) {
+	log.Warn("tool call failed", append(r.attrs(maxWarnParamsBytes), failure...)...)
+	log.Log(ctx, levelTrace, "tool call failed", append(r.attrs(unboundedLogValue), failure...)...)
 }
 
 // executeTool runs the script at scriptPath as a subprocess in the specified
@@ -273,6 +321,7 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 
 	cmd := exec.CommandContext(execCtx, scriptPath, cliArgs...)
 	cmd.Dir = dir
+	cmd.Env = toolEnv(os.Environ())
 	armToolProcess(cmd)
 	// Backstop: a grandchild that detaches the process group (setsid) and
 	// keeps an output pipe open would otherwise block Wait forever; after the
@@ -297,25 +346,20 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 		// zero captured bytes, empty output, nothing truncated — plus the
 		// paired TRACE record, so no failed outcome diverges from the
 		// documented WARN/TRACE contract.
-		startAttrs := []any{
-			"tool", name,
-			"path", scriptPath,
-			"command", formatCommand(cmd.Args),
-			"exitCode", -1,
-			"stdoutBytes", 0,
-			"stderrBytes", 0,
-			"duration", time.Since(started),
-			"truncated", false,
+		record := toolCallRecord{
+			tool:    name,
+			path:    scriptPath,
+			command: formatCommand(cmd.Args),
+			params:  rawArgs,
+			outcome: append([]any{
+				"exitCode", -1,
+				"stdoutBytes", 0,
+				"stderrBytes", 0,
+				"duration", time.Since(started),
+				"truncated", false,
+			}, identityAttrs(clientInfo)...),
 		}
-		startAttrs = append(startAttrs, identityAttrs(clientInfo)...)
-		// params is appended per record level — WARN (emitted at the default
-		// level) bounds it to maxWarnParamsBytes, the TRACE pair carries the
-		// raw client JSON — then the failure fields, in the same order as
-		// every other failed outcome.
-		log.Warn("tool call failed", append(append(startAttrs, "params", boundLogValue(rawArgs, maxWarnParamsBytes)),
-			"reason", "start-failed", "error", err, "stdout", "", "stderr", "")...)
-		log.Log(ctx, levelTrace, "tool call failed", append(append(startAttrs, "params", rawArgs),
-			"reason", "start-failed", "error", err, "stdout", "", "stderr", "")...)
+		record.logFailed(ctx, log, "reason", "start-failed", "error", err, "stdout", "", "stderr", "")
 		return nil, err
 	}
 
@@ -325,26 +369,27 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 
 	// The shared record fields (N2): the tool, the raw command line, the
 	// exit code, how much output was captured, how long it took, and whether
-	// the 1 MiB stream cap dropped bytes. The raw request parameters are
-	// appended per record level (WARN ≤ maxWarnParamsBytes, DEBUG ≤
-	// maxDebugParamsBytes, TRACE raw) — see the log sites below.
+	// the 1 MiB stream cap dropped bytes, plus the calling client's identity
+	// (SDK req.ClientInfo(); omitted when nil/empty, bounded otherwise). The
+	// client-controlled command and params are bounded per record level —
+	// see toolCallRecord.
 	exitCode := -1
 	if cmd.ProcessState != nil {
 		exitCode = cmd.ProcessState.ExitCode()
 	}
-	attrs := []any{
-		"tool", name,
-		"path", scriptPath,
-		"command", formatCommand(cmd.Args),
-		"exitCode", exitCode,
-		"stdoutBytes", len(stdout.Bytes()),
-		"stderrBytes", len(stderr.Bytes()),
-		"duration", duration,
-		"truncated", stdout.Truncated() || stderr.Truncated(),
+	record := toolCallRecord{
+		tool:    name,
+		path:    scriptPath,
+		command: formatCommand(cmd.Args),
+		params:  rawArgs,
+		outcome: append([]any{
+			"exitCode", exitCode,
+			"stdoutBytes", len(stdout.Bytes()),
+			"stderrBytes", len(stderr.Bytes()),
+			"duration", duration,
+			"truncated", stdout.Truncated() || stderr.Truncated(),
+		}, identityAttrs(clientInfo)...),
 	}
-	// The calling client's identity (SDK req.ClientInfo()), when available:
-	// omitted entirely for a nil/empty identity, bounded otherwise.
-	attrs = append(attrs, identityAttrs(clientInfo)...)
 
 	if waitErr != nil {
 		// Classify the failure (N4): the deadline, a context cancellation,
@@ -357,29 +402,12 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 			reason = "canceled"
 		}
 		// The raw output is built only here: a successful call never pays
-		// for the up-to-2 MiB string copies. The output strings are shared
-		// by both records; only the params bound differs (WARN ≤
-		// maxWarnParamsBytes, TRACE raw) — the extra slice construction is
-		// cheap appends. warnAttrs and traceAttrs may share a backing array;
-		// that is safe because the handler renders each record synchronously
-		// — the WARN line is fully written before traceAttrs overwrites the
-		// shared slot.
-		stdoutStr := string(stdout.Bytes())
-		stderrStr := string(stderr.Bytes())
-		warnAttrs := append(append(attrs, "params", boundLogValue(rawArgs, maxWarnParamsBytes)),
-			"reason", reason, "stdout", stdoutStr, "stderr", stderrStr)
+		// for the up-to-2 MiB string copies.
+		failure := []any{"reason", reason, "stdout", string(stdout.Bytes()), "stderr", string(stderr.Bytes())}
 		if reason == "timeout" {
-			warnAttrs = append(warnAttrs, "timeout", timeout)
+			failure = append(failure, "timeout", timeout)
 		}
-		log.Warn("tool call failed", warnAttrs...)
-		// The TRACE record is the WARN record's field set with raw params —
-		// the two never diverge on anything else.
-		traceAttrs := append(append(attrs, "params", rawArgs),
-			"reason", reason, "stdout", stdoutStr, "stderr", stderrStr)
-		if reason == "timeout" {
-			traceAttrs = append(traceAttrs, "timeout", timeout)
-		}
-		log.Log(ctx, levelTrace, "tool call failed", traceAttrs...)
+		record.logFailed(ctx, log, failure...)
 
 		if reason == "timeout" {
 			message := fmt.Sprintf("tool timed out after %s", timeout)
@@ -399,14 +427,14 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	// DEBUG is disabled at the default level; guard so a large payload does
 	// not pay for the maxDebugParamsBytes copy on every successful call.
 	if log.Enabled(ctx, slog.LevelDebug) {
-		log.Debug("tool call completed", append(attrs, "params", boundLogValue(rawArgs, maxDebugParamsBytes))...)
+		log.Debug("tool call completed", record.attrs(maxDebugParamsBytes)...)
 	}
 	// The TRACE record carries the full raw output (up to 2 MiB of string
 	// copies) and the raw params; guard the construction so a success logged
 	// at the default level does not pay for it — Logger.Log would drop the
 	// record as disabled after evaluating its arguments.
 	if log.Enabled(ctx, levelTrace) {
-		log.Log(ctx, levelTrace, "tool call completed", append(append(append(attrs, "params", rawArgs), "stdout", string(stdout.Bytes())), "stderr", string(stderr.Bytes()))...)
+		log.Log(ctx, levelTrace, "tool call completed", append(record.attrs(unboundedLogValue), "stdout", string(stdout.Bytes()), "stderr", string(stderr.Bytes()))...)
 	}
 	return textResult(combinedOutput, false), nil
 }

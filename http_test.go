@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -372,11 +373,11 @@ func TestBuildHTTPHandlerToolCallClientIdentity(t *testing.T) {
 	}
 }
 
-// TestBoundIdentityField pins the client-identity field bound: short values (incl. one
+// TestIdentityAttrsBound pins the client-identity field bound: short values (incl. one
 // exactly at the cap) pass through; over-long values are cut to
 // maxIdentityFieldBytes at a rune boundary and marked with the truncation
 // indicator, so no client can grow a log record past cap + marker.
-func TestBoundIdentityField(t *testing.T) {
+func TestIdentityAttrsBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -392,8 +393,10 @@ func TestBoundIdentityField(t *testing.T) {
 		{name: "rune boundary", in: strings.Repeat("€", 86) + "a", want: strings.Repeat("€", 85) + "\u2026"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := boundIdentityField(tc.in); got != tc.want {
-				t.Errorf("boundIdentityField = %q, want %q", got, tc.want)
+			got := identityAttrs(&mcp.Implementation{Name: tc.in, Version: tc.in})
+			want := []any{"clientName", tc.want, "clientVersion", tc.want}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("identityAttrs = %q, want %q", got, want)
 			}
 		})
 	}
