@@ -64,7 +64,7 @@ WARN@18:02:11 tool call failed | tool=render path=/scripts/render.sh command="/s
 TRACE@18:02:11 tool call failed | tool=render path=/scripts/render.sh command="/scripts/render.sh" exitCode=1 stdoutBytes=0 stderrBytes=5 duration=1.2s truncated=false params={"size":"large"} reason=nonzero-exit stdout= stderr="boom\n"
 ```
 
-For a large payload the two lines differ in exactly one place: `params` is raw on the `TRACE` line, bounded to 1 KiB (with a `…` marker) on the `WARN` line.
+For a large payload the two lines differ in exactly two places: `command` and `params` are raw on the `TRACE` line, each bounded to 1 KiB (with a `…` marker) on the `WARN` line.
 
 Failed calls carry a `reason` from a fixed taxonomy: `timeout` (the script
 outlived its deadline), `nonzero-exit`, `canceled` (the client aborted the
