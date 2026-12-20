@@ -118,7 +118,15 @@ the protection can't be inspected via API, only learned from the push error.
 ### GitHub access
 
 Check which sandbox you are in before any GitHub step (push, PR, review
-comments): `test -d /workspace/gh-bot`.
+comments), in this order: `test "$CLAUDE_CODE_REMOTE" = true`, then
+`test -d /workspace/gh-bot`, else nono.
+
+**Claude Code cloud session (`CLAUDE_CODE_REMOTE=true`).** The session
+provides GitHub credentials: no token minting, no askpass. `git push -u origin
+<branch>` works for the session's assigned `claude/…` branch only. Use
+`gh api` (REST) for PRs, issues and comments; `gh pr`/`gh issue` and GraphQL
+are unavailable. Open a PR with
+`gh api repos/MKuckert/mcp-commands/pulls -f title=… -f head=<branch> -f base=main -f body=…`.
 
 **Container sandbox (`/workspace/gh-bot` exists).** Mint a temporary app token
 (≤ 1 h, re-mint on 401) and use the askpass pattern — git's smart-HTTP needs
@@ -134,7 +142,7 @@ rm -f .askpass.sh
 `gh` CLI calls read `$GITHUB_TOKEN` directly (Bearer is fine for the API).
 Keep the token in a shell variable only — never in files, URLs, or logs.
 
-**nono sandbox on the macOS host (no `/workspace/gh-bot`).** The sandbox holds
+**nono sandbox on the macOS host (neither of the above).** The sandbox holds
 no GitHub credentials: `~/.config/gh` is not granted and `~/.ssh` is denied, so
 `gh` and SSH `git push` fail. `!` commands run inside the same sandbox and fail
 the same way. Reads still work: the repo is public and the network is open, so
