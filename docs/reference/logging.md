@@ -71,6 +71,30 @@ outlived its deadline), `nonzero-exit`, `canceled` (the client aborted the
 request), or `start-failed` (the process never started, e.g. the script is
 missing).
 
+## Failed authentication
+
+With a bearer token configured, every rejected HTTP request produces a
+`WARN` record — the presented token is never logged:
+
+```
+WARN@18:02:11 HTTP auth failed | remoteAddr=203.0.113.7:51234 reason=mismatch userAgent=curl/8.0
+WARN@18:02:12 HTTP auth failed | remoteAddr=203.0.113.7:51240 reason=mismatch userAgent=curl/8.0 suppressed=41
+```
+
+- `reason` is one of `missing` (no `Authorization` header), `malformed`
+  (not `Bearer <token>`), or `mismatch` (wrong token).
+- `remoteAddr` is the TCP peer. Behind a reverse proxy this is the proxy's
+  address; `X-Forwarded-For` is deliberately not trusted.
+- `userAgent` is client-controlled and bounded to **128 bytes** with a `…`
+  marker.
+- **Cap:** at most one record per second. Failures in between are counted
+  and reported on the next record as `suppressed=<n>`, so a guessing flood
+  cannot flood the log. The count is reported only once another failure
+  arrives after the interval.
+
+The server does not rate-limit or lock out clients; do that in the reverse
+proxy (see the README's Authentication section).
+
 ## Client identity
 
 Tool-call records additionally carry the calling client's identity when the

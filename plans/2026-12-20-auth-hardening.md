@@ -1,7 +1,7 @@
 # PLAN — API token strength and failed-auth logging (#47)
 
 **Branch:** `claude/zen-hopper-6anaj1` (from `main` @ `7f8ccf1`)
-Status: ready for review
+Status: implemented, awaiting code review
 
 Source: issue #47 (OWASP A07, low severity). Options were decided with the
 user before any code changed: adopt 1 (minimum token length), 2 (log failed
@@ -37,3 +37,4 @@ limiting) is not adopted.
 ## Progress log
 - A1 done: short token refused on non-loopback, warned on loopback.
 - A2 done: authFailureLogger (1 record/s, suppressed count) wired via buildHTTPHandler.
+- A3 done: README auth section + flag row, logging.md "Failed authentication", SECURITY.md hardening note; example tokens lengthened to 20 bytes.

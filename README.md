@@ -185,17 +185,20 @@ The HTTP server accepts requests without authentication **when bound to loopback
 mcp-commands --dir /path/to/workdir --scripts /path/to/scripts --port 8080 --api-key-file /path/to/token.txt
 
 # Or via the environment
-MCP_COMMANDS_API_KEY=my-secret-token mcp-commands --dir /path/to/workdir --scripts /path/to/scripts --port 8080
+MCP_COMMANDS_API_KEY=my-long-secret-token mcp-commands --dir /path/to/workdir --scripts /path/to/scripts --port 8080
 ```
 
 - Precedence: `--api-key` > `--api-key-file` > `MCP_COMMANDS_API_KEY`. **Prefer the file or env over `--api-key <value>`**: command-line arguments are world-readable via `/proc/<pid>/cmdline` for the server's entire lifetime.
 - `--api-key-file` content is trimmed (a trailing newline is fine); a file over **8 KiB** is rejected as a likely misconfiguration, and an empty file is a startup error rather than a silent fall-through to no-auth.
 - When a token is configured, every MCP request must send `Authorization: Bearer <token>` (scheme case-insensitive; exactly one space) or it is rejected with `401`. CORS preflight `OPTIONS` requests are answered by the CORS layer before authentication. The token is never logged. Enabling auth is a breaking change for existing HTTP clients.
+- **Minimum length: 16 bytes.** A shorter token is a startup error on a non-loopback host (there is no escape hatch) and a startup warning on loopback. Generate one with `openssl rand -hex 32`.
+- Every rejected request is logged at `WARN` as `HTTP auth failed` with the remote address, a `reason` (`missing`, `malformed`, `mismatch`) and the `User-Agent` (bounded to 128 bytes) — never the presented token. At most one record per second is written; the next record reports the attempts in between as `suppressed=<n>`. Details: [docs/reference/logging.md](docs/reference/logging.md#failed-authentication).
+- **No built-in rate limiting.** Failed attempts are answered with `401` without delay or lockout. On a network-reachable bind, rate-limit in the TLS-terminating reverse proxy (e.g. nginx `limit_req`, a Caddy rate-limit module, or fail2ban on the proxy's log).
 - **Stdio mode needs no token** — the flag/env are ignored without `--port`.
 
 ```bash
 curl -s http://localhost:8080 \
-  -H "Authorization: Bearer my-secret-token" \
+  -H "Authorization: Bearer my-long-secret-token" \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
 ```
@@ -208,7 +211,7 @@ MCP clients that support custom headers are configured the same way, e.g. a gene
     "mcp-commands": {
       "url": "http://localhost:8080",
       "headers": {
-        "Authorization": "Bearer my-secret-token"
+        "Authorization": "Bearer my-long-secret-token"
       }
     }
   }
@@ -347,7 +350,7 @@ HTTP server:
 |---|---|---|
 | `--host <ip>` | `127.0.0.1` | Bind address for HTTP mode. |
 | `--port <port>` | `0` (stdio) | A non-zero value (validated `1..65535`) switches to HTTP mode. |
-| `--api-key <token>` | _(none)_ | Bearer token. Precedence: `--api-key` > `--api-key-file` > `MCP_COMMANDS_API_KEY`. |
+| `--api-key <token>` | _(none)_ | Bearer token, at least **16 bytes** on a non-loopback host. Precedence: `--api-key` > `--api-key-file` > `MCP_COMMANDS_API_KEY`. |
 | `--api-key-file <path>` | _(none)_ | Read the token from a file (content trimmed, max **8 KiB**, must be non-empty); the token never appears in a process listing. |
 | `--tls-cert <path>` / `--tls-key <path>` | _(none)_ | Serve HTTPS directly (PEM files, required together; startup-checked). Ignored in stdio mode. |
 | `--insecure-no-auth` | off | Escape hatch: start an unauthenticated server on a non-loopback host (loudly warned). |
@@ -422,7 +425,7 @@ HTTP server with auth and CORS — everything the flag examples above would pass
     "host": "0.0.0.0",
     "port": 8443,
     // Inline token — fine for dev; prefer api-key-file for real secrets.
-    "api-key": "my-secret-token",
+    "api-key": "my-long-secret-token",
     "tls-cert": "/path/to/cert.pem",
     "tls-key": "/path/to/key.pem",
     "allowed-origins": ["https://app.example.com"]
