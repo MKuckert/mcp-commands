@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,7 +26,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 		env.log.Warn("ignoring server-mode flags in diagnostic mode", "flags", strings.Join(diag.ignoredFlags, ", "))
 	}
 	if diag.listTools {
-		return runListTools(env, diag.dir, diag.scriptsDir, diag.watch, diag.timeout)
+		return runListTools(env, diag.toolSetConfig)
 	}
 	if diag.callTool == "" {
 		// Only reachable when --call-tool= was explicitly passed (an
@@ -135,8 +134,8 @@ func runCallTool(env liveEnv, scriptsAbs string, run toolRunSettings, name, para
 // termination (not signal cancellation) is an operational failure: an error
 // record, exit 1. Path resolution errors are a startup failure (an error
 // record, exit 1).
-func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.Duration) int {
-	_, scriptsAbs, err := resolveToolPaths(dir, scriptsDir)
+func runListTools(env liveEnv, toolSet toolSetConfig) int {
+	_, scriptsAbs, err := resolveToolPaths(toolSet.dir, toolSet.scriptsDir)
 	if err != nil {
 		env.log.Error(err.Error())
 		return 1
@@ -146,7 +145,7 @@ func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.
 		if len(tools) == 0 {
 			env.log.Warn("No executable scripts found", "scriptsDir", scriptsAbs)
 		}
-		fmt.Fprint(env.stdout, renderToolList(tools, timeout, env.resolveWrapWidth(env.stdout)))
+		fmt.Fprint(env.stdout, renderToolList(tools, toolSet.timeout, env.resolveWrapWidth(env.stdout)))
 	}
 
 	tools, err := discoverTools(scriptsAbs, env.log)
@@ -156,7 +155,7 @@ func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.
 	}
 	printList(tools)
 
-	if !watch {
+	if !toolSet.watch {
 		return 0
 	}
 

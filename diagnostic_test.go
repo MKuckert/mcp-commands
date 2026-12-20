@@ -22,7 +22,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 	t.Run("zero_tools_empty_stdout_exit_0", func(t *testing.T) {
 		emptyDir := t.TempDir()
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: emptyDir, scriptsDir: emptyDir, listTools: true, timeout: defaultToolTimeout})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: emptyDir, scriptsDir: emptyDir, timeout: defaultToolTimeout}, listTools: true})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -39,7 +39,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 	t.Run("unreadable_scripts_dir_exit_1", func(t *testing.T) {
 		missing := filepath.Join(tmpDir, "no-such-scripts")
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: tmpDir, scriptsDir: missing, listTools: true, timeout: defaultToolTimeout})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: missing, timeout: defaultToolTimeout}, listTools: true})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1", code)
 		}
@@ -55,7 +55,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 		scriptPath := filepath.Join(tmpDir, "alpha.sh")
 		writeScript(t, scriptPath, "#!/bin/bash\n# Description: alpha tool\necho alpha\n")
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: tmpDir, scriptsDir: tmpDir, listTools: true, timeout: defaultToolTimeout, ignoredFlags: []string{"--host", "--port"}})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, timeout: defaultToolTimeout}, listTools: true, ignoredFlags: []string{"--host", "--port"}})
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0", code)
 		}
@@ -89,7 +89,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 		}
 		done := make(chan int, 1)
 		go func() {
-			done <- runDiagnostic(env, diagnosticConfig{dir: scriptsDir, scriptsDir: scriptsDir, listTools: true, watch: true, timeout: defaultToolTimeout})
+			done <- runDiagnostic(env, diagnosticConfig{toolSetConfig: toolSetConfig{dir: scriptsDir, scriptsDir: scriptsDir, watch: true, timeout: defaultToolTimeout}, listTools: true})
 		}()
 
 		// Initial print.
@@ -147,7 +147,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 		}
 		done := make(chan int, 1)
 		go func() {
-			done <- runDiagnostic(env, diagnosticConfig{dir: scriptsDir, scriptsDir: scriptsDir, listTools: true, watch: true, timeout: defaultToolTimeout})
+			done <- runDiagnostic(env, diagnosticConfig{toolSetConfig: toolSetConfig{dir: scriptsDir, scriptsDir: scriptsDir, watch: true, timeout: defaultToolTimeout}, listTools: true})
 		}()
 
 		// Initial print.
@@ -193,7 +193,7 @@ func TestRunDiagnosticListTools(t *testing.T) {
 			return nil, errors.New("inotify unavailable")
 		}
 
-		code := runDiagnostic(env, diagnosticConfig{dir: scriptsDir, scriptsDir: scriptsDir, listTools: true, watch: true, timeout: defaultToolTimeout})
+		code := runDiagnostic(env, diagnosticConfig{toolSetConfig: toolSetConfig{dir: scriptsDir, scriptsDir: scriptsDir, watch: true, timeout: defaultToolTimeout}, listTools: true})
 		if code != 1 {
 			t.Fatalf("exit code = %d, want 1 for a watch setup failure", code)
 		}
@@ -426,7 +426,7 @@ func TestRunDiagnosticCallTool(t *testing.T) {
 
 	t.Run("explicitly_empty_call_tool_is_startup_error", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: tmpDir, scriptsDir: scriptsDir, callToolSet: true, params: "{}", timeout: defaultToolTimeout})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: scriptsDir, timeout: defaultToolTimeout}, callToolSet: true, params: "{}"})
 		if code != 1 {
 			t.Fatalf("code = %d, want 1", code)
 		}
@@ -440,7 +440,7 @@ func TestRunDiagnosticCallTool(t *testing.T) {
 
 	t.Run("runs_tool_and_prints_ignored_flags_notice", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: tmpDir, scriptsDir: scriptsDir, watch: true, callTool: "ok", callToolSet: true, params: `{}`, timeout: defaultToolTimeout, ignoredFlags: []string{"--host", "--watch"}})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: scriptsDir, watch: true, timeout: defaultToolTimeout}, callTool: "ok", callToolSet: true, params: `{}`, ignoredFlags: []string{"--host", "--watch"}})
 		if code != 0 {
 			t.Fatalf("code = %d, want 0 (stderr: %s)", code, stderr.String())
 		}
@@ -456,7 +456,7 @@ func TestRunDiagnosticCallTool(t *testing.T) {
 
 	t.Run("unreadable_scripts_dir_exit_1", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{dir: tmpDir, scriptsDir: filepath.Join(tmpDir, "no-such"), callTool: "ok", callToolSet: true, params: "{}", timeout: defaultToolTimeout})
+		code := runDiagnostic(liveEnvFor(t, &stdout, &stderr), diagnosticConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: filepath.Join(tmpDir, "no-such"), timeout: defaultToolTimeout}, callTool: "ok", callToolSet: true, params: "{}"})
 		if code != 1 {
 			t.Fatalf("code = %d, want 1", code)
 		}

@@ -45,7 +45,7 @@ func TestRunHTTPEndToEnd(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, env, serverConfig{dir: dir, scriptsDir: scripts, host: "127.0.0.1", port: port, apiKey: resolvedAPIKey{Token: "sekret", Source: apiKeySourceFlag}, timeout: defaultToolTimeout})
+			done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: dir, scriptsDir: scripts, timeout: defaultToolTimeout}, host: "127.0.0.1", port: port, apiKey: resolvedAPIKey{Token: "sekret", Source: apiKeySourceFlag}})
 		}()
 
 		endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -106,7 +106,7 @@ func TestRunHTTPEndToEnd(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, env, serverConfig{dir: dir, scriptsDir: scripts, host: "127.0.0.1", port: port, timeout: defaultToolTimeout})
+			done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: dir, scriptsDir: scripts, timeout: defaultToolTimeout}, host: "127.0.0.1", port: port})
 		}()
 
 		endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
@@ -155,7 +155,7 @@ func TestRunHTTPSTLSEndToEnd(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, env, serverConfig{dir: dir, scriptsDir: scripts, host: "127.0.0.1", port: port, tlsCert: certFile, tlsKey: keyFile, timeout: defaultToolTimeout})
+		done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: dir, scriptsDir: scripts, timeout: defaultToolTimeout}, host: "127.0.0.1", port: port, tlsCert: certFile, tlsKey: keyFile})
 	}()
 
 	insecure := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
@@ -406,7 +406,9 @@ func TestRunWatchSetupFailure(t *testing.T) {
 	defer cancel()
 
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}) }()
+	go func() {
+		done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}})
+	}()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -450,7 +452,7 @@ func TestRunHTTPBindFailure(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, host: "127.0.0.1", port: port})
+		done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir}, host: "127.0.0.1", port: port})
 	}()
 	select {
 	case err := <-done:
@@ -501,7 +503,7 @@ func TestRunWatchFatalMidRun(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			cfg := serverConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}
+			cfg := serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}}
 			if port > 0 {
 				cfg.host = "127.0.0.1"
 				cfg.port = port
@@ -568,7 +570,7 @@ func TestRunStdioWatchServes(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true})
+		done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}})
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-e2e"}, &mcp.ClientOptions{
@@ -637,7 +639,7 @@ func TestRunStdioClientIdentity(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true})
+		done <- run(ctx, env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}})
 	}()
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "stdio-e2e", Version: "9.9.9"}, &mcp.ClientOptions{
@@ -709,7 +711,7 @@ func TestRunLifecycleLogs(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(t.Context(), env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, host: "127.0.0.1", port: port})
+		done <- run(t.Context(), env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir}, host: "127.0.0.1", port: port})
 	}()
 
 	if !waitForHTTP(t, fmt.Sprintf("http://127.0.0.1:%d", port)) {
@@ -784,7 +786,7 @@ func TestRunStdioLifecycleLogs(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(t.Context(), env, serverConfig{dir: tmpDir, scriptsDir: tmpDir})
+		done <- run(t.Context(), env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir}})
 	}()
 
 	// The banner proves the serve goroutine is running before the "signal".
@@ -860,7 +862,9 @@ func TestRunStdioShutdownRecordArmRace(t *testing.T) {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- run(t.Context(), env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}) }()
+	go func() {
+		done <- run(t.Context(), env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}})
+	}()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -905,7 +909,7 @@ func TestRunWatchErrorShutdownReason(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- run(t.Context(), env, serverConfig{dir: tmpDir, scriptsDir: tmpDir, host: "127.0.0.1", port: port, watch: true})
+		done <- run(t.Context(), env, serverConfig{toolSetConfig: toolSetConfig{dir: tmpDir, scriptsDir: tmpDir, watch: true}, host: "127.0.0.1", port: port})
 	}()
 
 	// No waitForHTTP: a watcher that fails at setup ends run() within

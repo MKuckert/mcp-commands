@@ -10,7 +10,7 @@ before any code changed.
 
 ## Scope
 
-- [x] D1: `executeTool(ctx, log, call toolCall, run toolRunSettings)`.
+- [ ] D1: `executeTool(ctx, log, call toolCall, run toolRunSettings)`.
       `toolCall{tool, args, rawArgs, clientInfo}` is one invocation and
       `toolRunSettings{dirAbs, globalTimeout}` holds the per-server settings.
       The effective timeout comes from `resolveToolTimeout` inside
@@ -33,3 +33,4 @@ before any code changed.
 
 ## Progress log
 - D1 done: executeTool takes toolCall + toolRunSettings.
+- D2 done: toolSetConfig embedded in serverConfig/diagnosticConfig; runListTools takes it.
