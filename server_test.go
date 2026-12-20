@@ -930,3 +930,55 @@ func TestRunWatchErrorShutdownReason(t *testing.T) {
 		t.Errorf("log = %q, must NOT claim a signal fired", out)
 	}
 }
+
+// TestShutdownHTTPWarnsWhenGraceExpires pins M12: a request still in flight
+// when the shutdown grace period runs out is cut off, and the log says so
+// with a WARN record instead of the shutdown looking clean.
+func TestShutdownHTTPWarnsWhenGraceExpires(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+	})}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	go func() {
+		resp, err := http.Get("http://" + ln.Addr().String() + "/")
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+
+	var buf bytes.Buffer
+	shutdownHTTP(slog.New(slog.NewTextHandler(&buf, nil)), srv, 20*time.Millisecond)
+
+	out := buf.String()
+	for _, want := range []string{"level=WARN", `msg="HTTP server shutdown incomplete"`, "context deadline exceeded"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log = %q, want it to contain %q", out, want)
+		}
+	}
+}
+
+// TestShutdownHTTPCleanIsSilent: with nothing in flight the shutdown
+// completes inside the grace period and logs nothing.
+func TestShutdownHTTPCleanIsSilent(t *testing.T) {
+	srv := &http.Server{Handler: http.NotFoundHandler()}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+
+	var buf bytes.Buffer
+	shutdownHTTP(slog.New(slog.NewTextHandler(&buf, nil)), srv, time.Second)
+	if buf.Len() != 0 {
+		t.Errorf("log = %q, want no record for a clean shutdown", buf.String())
+	}
+}
