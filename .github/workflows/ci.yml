@@ -20,6 +20,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Minimum statement coverage (percent, excluding prod.go).
+      COVERAGE_GATE: "80"
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -57,11 +60,16 @@ jobs:
           # prod.go is the documented, structurally-uncoverable remainder
           # (real TTY, os.Exit); the gate measures the rest of the package.
           excl=$(awk -F' ' '/^mode:/{next} {split($1, r, ":"); f = r[1]; sub(/.*\//, "", f); if (f == "prod.go") next; s += $2; if ($3 > 0) c += $2} END {printf "%.1f", 100 * c / s}' coverage.out)
-          gate=$(awk -v c="$excl" 'BEGIN { print (c < 80) ? "❌ below gate" : "✅ pass" }')
-          echo "coverage: ${total}% total, ${excl}% excluding prod.go (gate: 80%)"
+          if awk -v c="$excl" -v g="$COVERAGE_GATE" 'BEGIN { exit !(c >= g) }'; then
+            pass=true gate="✅ pass"
+          else
+            pass=false gate="❌ below gate"
+          fi
+          echo "coverage: ${total}% total, ${excl}% excluding prod.go (gate: ${COVERAGE_GATE}%)"
           {
             echo "total=$total"
             echo "excl=$excl"
+            echo "pass=$pass"
             echo "gate=$gate"
           } >> "$GITHUB_OUTPUT"
 
@@ -69,9 +77,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         env:
           EXCL: ${{ steps.coverage.outputs.excl }}
+          PASS: ${{ steps.coverage.outputs.pass }}
         run: |
-          awk -v c="$EXCL" 'BEGIN { exit (c < 80) }' \
-            || { echo "::error::coverage ${EXCL}% excluding prod.go is below the 80% gate"; exit 1; }
+          [ "$PASS" = true ] \
+            || { echo "::error::coverage ${EXCL}% excluding prod.go is below the ${COVERAGE_GATE}% gate"; exit 1; }
 
       # Free-plan replacement for the GitHub Code Quality bot (that feature
       # requires a paid Team/Enterprise plan): post the coverage totals as a
@@ -93,7 +102,7 @@ jobs:
           body_file=$(mktemp)
           {
             echo "<!-- mcp-commands-coverage -->"
-            echo "**Test coverage**: ${total}% of statements total · **${excl}%** excluding \`prod.go\` (uncoverable TTY/exit glue) · 80% gate: ${gate}"
+            echo "**Test coverage**: ${total}% of statements total · **${excl}%** excluding \`prod.go\` (uncoverable TTY/exit glue) · ${COVERAGE_GATE}% gate: ${gate}"
           } > "$body_file"
 
           # A failed lookup must not fail CI: a duplicate summary comment is
