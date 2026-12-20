@@ -65,6 +65,7 @@ RUN set -eux; \
 
 COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY container/healthcheck.sh /usr/local/bin/healthcheck.sh
+COPY container/mcp-commands-defaults.sh /usr/local/bin/mcp-commands-defaults.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh
 
 # Create the working dirs as root, hand them to the service user, then drop

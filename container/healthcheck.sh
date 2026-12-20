@@ -11,11 +11,14 @@
 # falls back to checking that tool discovery succeeds.
 set -eu
 
-host="${MCP_COMMANDS_HOST:-0.0.0.0}"
-port="${MCP_COMMANDS_PORT:-8080}"
+# shellcheck source=container/mcp-commands-defaults.sh
+. "$(dirname "$0")/mcp-commands-defaults.sh"
+
+host="${MCP_COMMANDS_HOST:-$default_host}"
+port="${MCP_COMMANDS_PORT:-$default_port}"
 
 if [ "$port" = 0 ]; then
-	exec /usr/local/bin/mcp-commands --dir "${MCP_COMMANDS_DIR:-/work}" --scripts "${MCP_COMMANDS_SCRIPTS:-/scripts}" --list-tools >/dev/null
+	exec "$bin" --dir "${MCP_COMMANDS_DIR:-$default_dir}" --scripts "${MCP_COMMANDS_SCRIPTS:-$default_scripts}" --list-tools >/dev/null
 fi
 
 case "$host" in

@@ -14,11 +14,14 @@
 # (case-insensitive) = on; anything else is an error.
 #
 # --config: CLI flags beat the config file, so passing the image defaults
-# (0.0.0.0, 8080, /work, /scripts) as flags would make those four file keys
+# (mcp-commands-defaults.sh) as flags would make those four file keys
 # dead. When --config is among the container args, only the
 # MCP_COMMANDS_HOST/PORT/DIR/SCRIPTS variables that are actually set become
 # flags; everything else comes from the file.
 set -eu
+
+# shellcheck source=container/mcp-commands-defaults.sh
+. "$(dirname "$0")/mcp-commands-defaults.sh"
 
 has_config=false
 for arg in "$@"; do
@@ -33,10 +36,10 @@ if [ "$has_config" = true ]; then
 	dir="${MCP_COMMANDS_DIR:-}"
 	scripts="${MCP_COMMANDS_SCRIPTS:-}"
 else
-	host="${MCP_COMMANDS_HOST:-0.0.0.0}"
-	port="${MCP_COMMANDS_PORT:-8080}"
-	dir="${MCP_COMMANDS_DIR:-/work}"
-	scripts="${MCP_COMMANDS_SCRIPTS:-/scripts}"
+	host="${MCP_COMMANDS_HOST:-$default_host}"
+	port="${MCP_COMMANDS_PORT:-$default_port}"
+	dir="${MCP_COMMANDS_DIR:-$default_dir}"
+	scripts="${MCP_COMMANDS_SCRIPTS:-$default_scripts}"
 fi
 
 watch=$(printf '%s' "${MCP_COMMANDS_WATCH:-}" | tr '[:upper:]' '[:lower:]')
@@ -60,4 +63,4 @@ if [ "$watch" = "true" ]; then
 	set -- "$@" --watch
 fi
 
-exec /usr/local/bin/mcp-commands "$@"
+exec "$bin" "$@"
