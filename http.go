@@ -137,6 +137,11 @@ func readAPIKeyFile(path, label, emptyHint string) (resolvedAPIKey, error) {
 	return resolvedAPIKey{Token: token, Source: apiKeySourceFile}, nil
 }
 
+// minAPIKeyBytes is the shortest accepted bearer token: 16 bytes, i.e. 128
+// bits for a random token. The server does not rate-limit guesses (that is
+// the reverse proxy's job), so the token's own entropy is the defence.
+const minAPIKeyBytes = 16
+
 // isLoopbackHost reports whether host binds only to the local machine: the
 // 127.0.0.0/8 range, ::1, and the name "localhost". Anything else —
 // including unparseable values and non-IP hostnames — is treated as
@@ -168,6 +173,8 @@ func isLoopbackHost(host string) bool {
 //     the echoed origin let any web page invoke tools and read their output
 //   - authenticated non-loopback bind without TLS: a reusable bearer
 //     credential and every body transit in cleartext
+//   - a token shorter than minAPIKeyBytes on a loopback bind (on a
+//     non-loopback bind it is an error: the token is guessable online)
 //
 // Warnings are advisory only by design: every posture it names is an
 // explicit operator choice, so the server starts and tells the operator
@@ -178,6 +185,12 @@ func checkHTTPSecurityPolicy(host, apiKey string, cors corsConfig, tlsEnabled, a
 			return nil, fmt.Errorf("refusing to start unauthenticated HTTP server on non-loopback host %q: set --api-key, %s, or server.api-key in the config file, or pass --insecure-no-auth explicitly to accept the risk", host, apiKeyEnvVar)
 		}
 		warnings = append(warnings, fmt.Sprintf("UNAUTHENTICATED HTTP server bound to %q — anyone who can reach it can execute scripts as the server user (authorized via --insecure-no-auth)", host))
+	}
+	if apiKey != "" && len(apiKey) < minAPIKeyBytes {
+		if !isLoopbackHost(host) {
+			return nil, fmt.Errorf("refusing to start HTTP server on non-loopback host %q with a %d-byte API token: use at least %d bytes (e.g. the output of `openssl rand -hex 32`)", host, len(apiKey), minAPIKeyBytes)
+		}
+		warnings = append(warnings, fmt.Sprintf("API token is only %d bytes — use at least %d (e.g. the output of `openssl rand -hex 32`); a short token is refused on a non-loopback host", len(apiKey), minAPIKeyBytes))
 	}
 	if cors.allowAll && apiKey == "" {
 		warnings = append(warnings, "--allow-all-origins with no bearer token (set --api-key, "+apiKeyEnvVar+", or server.api-key in the config file) — any web page opened in a browser can invoke tools against this server and read their output")

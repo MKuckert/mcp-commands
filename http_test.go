@@ -1105,6 +1105,7 @@ func TestHTTPBodyReadDeadline(t *testing.T) {
 
 func TestHTTPSecurityPolicy(t *testing.T) {
 	t.Parallel()
+	const strongKey = "0123456789abcdef" // exactly minAPIKeyBytes
 	tests := []struct {
 		name         string
 		host         string
@@ -1113,13 +1114,14 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 		allowAll     bool
 		tls          bool
 		wantErr      bool
+		wantErrHas   []string // substrings expected in the error (default: escape hatch + host)
 		wantWarnings []string // substrings each expected in the joined warnings
 	}{
 		{name: "loopback no auth", host: "127.0.0.1"},
 		{name: "loopback 127 range", host: "127.0.0.2"},
 		{name: "loopback v6", host: "::1"},
 		{name: "loopback localhost", host: "localhost"},
-		{name: "remote with key cleartext", host: "0.0.0.0", apiKey: "s3cret", wantWarnings: []string{"cleartext"}},
+		{name: "remote with key cleartext", host: "0.0.0.0", apiKey: strongKey, wantWarnings: []string{"cleartext"}},
 		// The remote-bind case: no key, no escape hatch → refuse.
 		{name: "remote no auth refuses", host: "0.0.0.0", wantErr: true},
 		{name: "lan ip no auth refuses", host: "192.168.1.10", wantErr: true},
@@ -1134,9 +1136,16 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 		{name: "remote allow-all escape no tls", host: "0.0.0.0", acceptsRisk: true, allowAll: true, wantWarnings: []string{"UNAUTHENTICATED", "--allow-all-origins"}},
 		// Allow-all WITH a token is defensible: the preflight bypass does not
 		// bypass the auth on the real call.
-		{name: "loopback allow-all with key", host: "127.0.0.1", apiKey: "s3cret", allowAll: true},
+		{name: "loopback allow-all with key", host: "127.0.0.1", apiKey: strongKey, allowAll: true},
 		// M6: authenticated remote bind without TLS — cleartext credential.
-		{name: "remote key with tls", host: "0.0.0.0", apiKey: "s3cret", tls: true},
+		{name: "remote key with tls", host: "0.0.0.0", apiKey: strongKey, tls: true},
+		// #47: a short token is guessable online. Refused on a remote bind
+		// (even with TLS or --insecure-no-auth), only warned on loopback.
+		{name: "remote short key refuses", host: "0.0.0.0", apiKey: "s3cret", tls: true, wantErr: true, wantErrHas: []string{"6-byte", "16 bytes", "0.0.0.0"}},
+		{name: "remote short key escape hatch still refuses", host: "0.0.0.0", apiKey: "s3cret", tls: true, acceptsRisk: true, wantErr: true, wantErrHas: []string{"6-byte"}},
+		{name: "remote one byte short refuses", host: "0.0.0.0", apiKey: strongKey[1:], tls: true, wantErr: true, wantErrHas: []string{"15-byte"}},
+		{name: "loopback short key warns", host: "127.0.0.1", apiKey: "s3cret", wantWarnings: []string{"only 6 bytes"}},
+		{name: "localhost short key warns", host: "localhost", apiKey: "k", wantWarnings: []string{"only 1 bytes"}},
 	}
 
 	for _, tt := range tests {
@@ -1146,11 +1155,14 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
 			}
 			if tt.wantErr {
-				if !strings.Contains(err.Error(), "--insecure-no-auth") {
-					t.Errorf("error should mention the escape hatch: %v", err)
+				wantErrHas := tt.wantErrHas
+				if wantErrHas == nil {
+					wantErrHas = []string{"--insecure-no-auth", tt.host}
 				}
-				if !strings.Contains(err.Error(), tt.host) {
-					t.Errorf("error should name the host: %v", err)
+				for _, want := range wantErrHas {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q should contain %q", err, want)
+					}
 				}
 				return
 			}
