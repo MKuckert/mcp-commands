@@ -253,9 +253,9 @@ func toolEnv(environ []string) []string {
 	return env
 }
 
-// unboundedLogValue is the boundLogValue cap for TRACE records, which carry
+// noLogBound is the boundLogValue cap for TRACE records, which carry
 // client-controlled values verbatim.
-const unboundedLogValue = math.MaxInt
+const noLogBound = math.MaxInt
 
 // toolCallRecord is the field set shared by every record of one tool call.
 // The two client-controlled fields — the command line (it embeds every
@@ -264,17 +264,30 @@ const unboundedLogValue = math.MaxInt
 // An oversized argument (e.g. one that makes exec fail with E2BIG) therefore
 // cannot write a multi-megabyte record at the default level.
 type toolCallRecord struct {
-	tool, path      string
-	command, params string
-	outcome         []any // exitCode … identity, between command and params
+	tool, path               string
+	command, params          string
+	exitCode                 int // -1 when no process ran or exited
+	stdoutBytes, stderrBytes int
+	duration                 time.Duration
+	truncated                bool
+	identity                 []any // identityAttrs of the calling client
 }
 
 // attrs renders the record fields in their documented order with the
 // client-controlled fields cut to max bytes.
 func (r toolCallRecord) attrs(max int) []any {
-	attrs := make([]any, 0, 8+len(r.outcome))
-	attrs = append(attrs, "tool", r.tool, "path", r.path, "command", boundLogValue(r.command, max))
-	attrs = append(attrs, r.outcome...)
+	attrs := make([]any, 0, 18+len(r.identity))
+	attrs = append(attrs,
+		"tool", r.tool,
+		"path", r.path,
+		"command", boundLogValue(r.command, max),
+		"exitCode", r.exitCode,
+		"stdoutBytes", r.stdoutBytes,
+		"stderrBytes", r.stderrBytes,
+		"duration", r.duration,
+		"truncated", r.truncated,
+	)
+	attrs = append(attrs, r.identity...)
 	return append(attrs, "params", boundLogValue(r.params, max))
 }
 
@@ -283,7 +296,7 @@ func (r toolCallRecord) attrs(max int) []any {
 // raw. failure carries the reason and output fields, identical in both.
 func (r toolCallRecord) logFailed(ctx context.Context, log *slog.Logger, failure ...any) {
 	log.Warn("tool call failed", append(r.attrs(maxWarnParamsBytes), failure...)...)
-	log.Log(ctx, levelTrace, "tool call failed", append(r.attrs(unboundedLogValue), failure...)...)
+	log.Log(ctx, levelTrace, "tool call failed", append(r.attrs(noLogBound), failure...)...)
 }
 
 // executeTool runs the script at scriptPath as a subprocess in the specified
@@ -338,6 +351,20 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	// Override CommandContext's direct-child kill before Start so exec's
 	// context watcher always kills the complete process group.
 	cmd.Cancel = func() error { return killToolProcess(cmd) }
+	// The shared record fields (N2): the tool, the raw command line, the
+	// exit code, how much output was captured, how long it took, and whether
+	// the 1 MiB stream cap dropped bytes, plus the calling client's identity
+	// (SDK req.ClientInfo(); omitted when nil/empty, bounded otherwise). The
+	// client-controlled command and params are bounded per record level —
+	// see toolCallRecord. The outcome fields are filled in once known.
+	record := toolCallRecord{
+		tool:     name,
+		path:     scriptPath,
+		command:  formatCommand(cmd.Args),
+		params:   rawArgs,
+		exitCode: -1,
+		identity: identityAttrs(clientInfo),
+	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		// The script never ran (missing, not executable, bad interpreter):
@@ -346,19 +373,7 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 		// zero captured bytes, empty output, nothing truncated — plus the
 		// paired TRACE record, so no failed outcome diverges from the
 		// documented WARN/TRACE contract.
-		record := toolCallRecord{
-			tool:    name,
-			path:    scriptPath,
-			command: formatCommand(cmd.Args),
-			params:  rawArgs,
-			outcome: append([]any{
-				"exitCode", -1,
-				"stdoutBytes", 0,
-				"stderrBytes", 0,
-				"duration", time.Since(started),
-				"truncated", false,
-			}, identityAttrs(clientInfo)...),
-		}
+		record.duration = time.Since(started)
 		record.logFailed(ctx, log, "reason", "start-failed", "error", err, "stdout", "", "stderr", "")
 		return nil, err
 	}
@@ -367,29 +382,12 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	duration := time.Since(started)
 	combinedOutput := combineToolOutput(stdout.Bytes(), stderr.Bytes())
 
-	// The shared record fields (N2): the tool, the raw command line, the
-	// exit code, how much output was captured, how long it took, and whether
-	// the 1 MiB stream cap dropped bytes, plus the calling client's identity
-	// (SDK req.ClientInfo(); omitted when nil/empty, bounded otherwise). The
-	// client-controlled command and params are bounded per record level —
-	// see toolCallRecord.
-	exitCode := -1
 	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
+		record.exitCode = cmd.ProcessState.ExitCode()
 	}
-	record := toolCallRecord{
-		tool:    name,
-		path:    scriptPath,
-		command: formatCommand(cmd.Args),
-		params:  rawArgs,
-		outcome: append([]any{
-			"exitCode", exitCode,
-			"stdoutBytes", len(stdout.Bytes()),
-			"stderrBytes", len(stderr.Bytes()),
-			"duration", duration,
-			"truncated", stdout.Truncated() || stderr.Truncated(),
-		}, identityAttrs(clientInfo)...),
-	}
+	record.stdoutBytes, record.stderrBytes = len(stdout.Bytes()), len(stderr.Bytes())
+	record.duration = duration
+	record.truncated = stdout.Truncated() || stderr.Truncated()
 
 	if waitErr != nil {
 		// Classify the failure (N4): the deadline, a context cancellation,
@@ -434,7 +432,7 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	// at the default level does not pay for it — Logger.Log would drop the
 	// record as disabled after evaluating its arguments.
 	if log.Enabled(ctx, levelTrace) {
-		log.Log(ctx, levelTrace, "tool call completed", append(record.attrs(unboundedLogValue), "stdout", string(stdout.Bytes()), "stderr", string(stderr.Bytes()))...)
+		log.Log(ctx, levelTrace, "tool call completed", append(record.attrs(noLogBound), "stdout", string(stdout.Bytes()), "stderr", string(stderr.Bytes()))...)
 	}
 	return textResult(combinedOutput, false), nil
 }

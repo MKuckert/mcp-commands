@@ -204,8 +204,8 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// dir/scripts precedence: flag > config file; an explicitly empty flag
 	// value is not a usable directory, so it falls through to the file.
-	dirValue, _ := flagOrFile(*dirFlag, *dirFlag != "", file.Dir)
-	scriptsValue, _ := flagOrFile(*scriptsFlag, *scriptsFlag != "", file.Scripts)
+	dirValue := flagOrFile(*dirFlag, *dirFlag != "", file.Dir)
+	scriptsValue := flagOrFile(*scriptsFlag, *scriptsFlag != "", file.Scripts)
 	if dirValue == "" || scriptsValue == "" {
 		return cliConfig{}, errMissingRequiredFlags
 	}
@@ -237,7 +237,7 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// watch precedence: flag (visit-tracked, so --watch=false counts as
 	// explicitly set) > config file > default false.
-	watchValue, _ := flagOrFile(*watchFlag, visited["watch"], file.Watch)
+	watchValue := flagOrFile(*watchFlag, visited["watch"], file.Watch)
 	cfg.server.watch, cfg.diagnostic.watch = watchValue, watchValue
 
 	// The mode is resolved first: server-only validation (CORS, max
@@ -307,20 +307,18 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// host: flag > file (no env var). The flag default 127.0.0.1 is not an
 	// "unset" marker, so visit-tracking decides (like --watch).
-	cfg.server.host, _ = flagOrFile(*hostFlag, visited["host"], fileServer.Host)
+	cfg.server.host = flagOrFile(*hostFlag, visited["host"], fileServer.Host)
 
 	// port: flag > file; the range check applies to file values too, with
 	// the source named in the error.
-	portValue, portFromFile := flagOrFile(*portFlag, visited["port"], fileServer.Port)
-	portSource := sourceLabel(portFromFile, "--port", "config file server.port")
+	portValue, portSource := flagOrFileWithSource(*portFlag, visited["port"], fileServer.Port, "--port", "config file server.port")
 	cfg.server.port = portValue
 	if portValue < 0 || portValue > 65535 {
 		return cliConfig{}, fmt.Errorf("%s must be 0 (stdio) or 1..65535 (got %d)", portSource, portValue)
 	}
 
 	// max-concurrent: flag > file; the range check applies to file values too.
-	maxConcValue, maxConcFromFile := flagOrFile(*maxConcurrentFlag, visited["max-concurrent"], fileServer.MaxConcurrent)
-	maxConcSource := sourceLabel(maxConcFromFile, "--max-concurrent", "config file server.max-concurrent")
+	maxConcValue, maxConcSource := flagOrFileWithSource(*maxConcurrentFlag, visited["max-concurrent"], fileServer.MaxConcurrent, "--max-concurrent", "config file server.max-concurrent")
 	cfg.server.maxConcurrent = maxConcValue
 	if maxConcValue < 0 || maxConcValue > maxConcurrentCap {
 		return cliConfig{}, fmt.Errorf("%s must be 0 (default) or 1..%d (got %d)", maxConcSource, maxConcurrentCap, maxConcValue)
@@ -328,8 +326,8 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// insecure-no-auth: flag > file (visit-tracked, so an explicit
 	// --insecure-no-auth=false counts as set).
-	cfg.server.insecureNoAuth, _ = flagOrFile(*insecureNoAuthFlag, visited["insecure-no-auth"], fileServer.InsecureNoAuth)
-	disableLHP, _ := flagOrFile(*disableLocalhostProtectionFlag, visited["disable-localhost-protection"], fileServer.DisableLocalhostProtection)
+	cfg.server.insecureNoAuth = flagOrFile(*insecureNoAuthFlag, visited["insecure-no-auth"], fileServer.InsecureNoAuth)
+	disableLHP := flagOrFile(*disableLocalhostProtectionFlag, visited["disable-localhost-protection"], fileServer.DisableLocalhostProtection)
 
 	var corsErr error
 	cfg.server.cors, corsErr = resolveCORS(*allowedOriginsFlag, allowedOriginsSet, fileServer.AllowedOrigins, *allowAllOriginsFlag, allowAllSet, fileServer.AllowAllOrigins, disableLHP)
@@ -344,8 +342,8 @@ func parseCLI(args []string) (cliConfig, error) {
 		// TLS paths merge across sources: a flag value wins when non-empty,
 		// otherwise the file's. The pairing check and fail-fast file check
 		// apply to the merged pair.
-		tlsCert, _ := flagOrFile(*tlsCertFlag, *tlsCertFlag != "", fileServer.TLSCert)
-		tlsKey, _ := flagOrFile(*tlsKeyFlag, *tlsKeyFlag != "", fileServer.TLSKey)
+		tlsCert := flagOrFile(*tlsCertFlag, *tlsCertFlag != "", fileServer.TLSCert)
+		tlsKey := flagOrFile(*tlsKeyFlag, *tlsKeyFlag != "", fileServer.TLSKey)
 		if err == nil && (tlsCert != "") != (tlsKey != "") {
 			if *tlsCertFlag == "" && *tlsKeyFlag == "" {
 				// Both effective values came from the config file.
@@ -369,19 +367,20 @@ func parseCLI(args []string) (cliConfig, error) {
 }
 
 // flagOrFile applies the flag > config file precedence for one setting: the
-// file value wins only when the flag was not explicitly set and the file
-// supplies the key (fileValue non-nil). fromFile reports which source won.
-func flagOrFile[T any](flagValue T, flagSet bool, fileValue *T) (value T, fromFile bool) {
-	if !flagSet && fileValue != nil {
-		return *fileValue, true
-	}
-	return flagValue, false
+// file value wins only when flagGiven is false and the file supplies the key
+// (fileValue non-nil). Callers decide what "given" means for their flag:
+// visited on the command line, or — for path settings, where an empty value is
+// unusable — non-empty.
+func flagOrFile[T any](flagValue T, flagGiven bool, fileValue *T) T {
+	value, _ := flagOrFileWithSource(flagValue, flagGiven, fileValue, "", "")
+	return value
 }
 
-// sourceLabel names the source that supplied a setting, for error messages.
-func sourceLabel(fromFile bool, flagLabel, fileLabel string) string {
-	if fromFile {
-		return fileLabel
+// flagOrFileWithSource is flagOrFile that also names the source that supplied
+// the value (flagLabel or fileLabel), for error messages.
+func flagOrFileWithSource[T any](flagValue T, flagGiven bool, fileValue *T, flagLabel, fileLabel string) (T, string) {
+	if !flagGiven && fileValue != nil {
+		return *fileValue, fileLabel
 	}
-	return flagLabel
+	return flagValue, flagLabel
 }

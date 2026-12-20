@@ -62,18 +62,21 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 
 		filePath := filepath.Join(scriptsDir, entry.Name())
 		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		skip := func(why string, err error) {
+			log.Warn("skipping tool: "+why, "file", entry.Name(), "name", name, "error", err)
+		}
 		// An entry that cannot be resolved or inspected (a broken symlink, a
 		// permission-denied target) would otherwise vanish from the tool set
 		// without a trace: warn and name the tool that is now missing.
 		resolvedPath, err := filepath.EvalSymlinks(filePath)
 		if err != nil {
-			log.Warn("skipping tool: cannot resolve script path (broken symlink?)", "file", entry.Name(), "name", name, "error", err)
+			skip("cannot resolve script path (broken symlink?)", err)
 			continue
 		}
 
 		fileInfo, err := os.Stat(resolvedPath)
 		if err != nil {
-			log.Warn("skipping tool: cannot stat script", "file", entry.Name(), "name", name, "error", err)
+			skip("cannot stat script", err)
 			continue
 		}
 
@@ -86,7 +89,7 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 			// Registering it with an empty description and no params would
 			// advertise placeholder metadata for a script that is likely
 			// not runnable either.
-			log.Warn("skipping tool: cannot read script", "file", entry.Name(), "name", name, "error", err)
+			skip("cannot read script", err)
 			continue
 		}
 
