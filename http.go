@@ -307,25 +307,33 @@ func parseCSVOrigins(raw string) ([]string, error) {
 	return origins, nil
 }
 
+// corsSources carries every source of the two CORS keys (see resolveCORS)
+// plus the already-resolved localhost-protection switch.
+type corsSources struct {
+	allowedOrigins             setting[string, []string] // flag is CSV; file is the JSON array
+	allowAll                   setting[bool, bool]
+	disableLocalhostProtection bool
+}
+
 // resolveCORS resolves flags over config file and env and validates origins.
 // Returns an error for malformed origins or a contradictory
 // --allowed-origins + --allow-all-origins combination, across any source
-// combination. allowedOriginsSet distinguishes an explicit
+// combination. src.allowedOrigins.set distinguishes an explicit
 // --allowed-origins[=...] from an unset flag: a non-empty flag value always
 // wins, and an explicitly *empty* value is a deliberate "no origins" choice
-// that does not consult the file or env var (mirrors the allowAllSet rule
-// for the bool flag). fileOrigins/fileAllowAll are the config file's server
+// that does not consult the file or env var (mirrors the allowAll.set rule
+// for the bool flag). The settings' file fields are the config file's server
 // keys (nil = key absent); a present-but-empty/zero value is explicit and
 // suppresses the env-var fallback, exactly like an explicitly-set flag.
-func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins *[]string, allowAllFlag bool, allowAllSet bool, fileAllowAll *bool, disableLocalhostProtection bool) (corsConfig, error) {
+func resolveCORS(src corsSources) (corsConfig, error) {
 	// Precedence per key: flag (visit-tracked) > config file (key present,
 	// even with a zero value — presence is an explicit choice that
 	// suppresses the env var, mirroring an explicitly-set flag) > env var.
-	allowAll := allowAllFlag
+	allowAll := src.allowAll.flag
 	allowAllLabel := "--allow-all-origins"
-	if !allowAllSet {
-		if fileAllowAll != nil {
-			allowAll = *fileAllowAll
+	if !src.allowAll.set {
+		if src.allowAll.file != nil {
+			allowAll = *src.allowAll.file
 			allowAllLabel = "config file server.allow-all-origins"
 		} else {
 			parsed, err := parseBoolEnv(allowAllOriginsEnvVar, os.Getenv(allowAllOriginsEnvVar))
@@ -343,29 +351,29 @@ func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins 
 	// conflict doesn't blame flags.
 	var origins []string
 	switch {
-	case allowedOriginsSet || allowedOriginsFlag != "":
+	case src.allowedOrigins.set || src.allowedOrigins.flag != "":
 		// Flag input is CSV. An explicitly-set-but-empty value is a
 		// deliberate "no origins" choice that does not consult the file or
-		// env var (mirrors the allowAllSet rule for the bool flag).
-		if len(strings.TrimSpace(allowedOriginsFlag)) > 0 && allowAll {
+		// env var (mirrors the allowAll.set rule for the bool flag).
+		if len(strings.TrimSpace(src.allowedOrigins.flag)) > 0 && allowAll {
 			return corsConfig{}, fmt.Errorf("--allowed-origins and %s are mutually exclusive", allowAllLabel)
 		}
 		var err error
-		origins, err = parseCSVOrigins(allowedOriginsFlag)
+		origins, err = parseCSVOrigins(src.allowedOrigins.flag)
 		if err != nil {
 			return corsConfig{}, err
 		}
-	case fileOrigins != nil:
+	case src.allowedOrigins.file != nil:
 		// File input is a JSON array of exact origins: validate each element
 		// as-is, without comma splitting or empty-entry filtering — that
 		// would change element boundaries ("a,b" in one element is an
 		// invalid origin, not two) and let "" pass instead of failing fast.
 		// An explicit empty array is a deliberate "no origins" choice that
 		// suppresses the env var.
-		if len(*fileOrigins) > 0 && allowAll {
+		if len(*src.allowedOrigins.file) > 0 && allowAll {
 			return corsConfig{}, fmt.Errorf("config file server.allowed-origins and %s are mutually exclusive", allowAllLabel)
 		}
-		for _, o := range *fileOrigins {
+		for _, o := range *src.allowedOrigins.file {
 			if _, err := parseOrigin(o); err != nil {
 				return corsConfig{}, err
 			}
@@ -387,7 +395,7 @@ func resolveCORS(allowedOriginsFlag string, allowedOriginsSet bool, fileOrigins 
 	return corsConfig{
 		origins:                    origins,
 		allowAll:                   allowAll,
-		disableLocalhostProtection: disableLocalhostProtection,
+		disableLocalhostProtection: src.disableLocalhostProtection,
 	}, nil
 }
 

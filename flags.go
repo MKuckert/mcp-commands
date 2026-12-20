@@ -328,7 +328,11 @@ func parseCLI(args []string) (cliConfig, error) {
 	disableLHP := flagOrFile(*disableLocalhostProtectionFlag, visited["disable-localhost-protection"], fileServer.DisableLocalhostProtection)
 
 	var corsErr error
-	cfg.server.cors, corsErr = resolveCORS(*allowedOriginsFlag, allowedOriginsSet, fileServer.AllowedOrigins, *allowAllOriginsFlag, allowAllSet, fileServer.AllowAllOrigins, disableLHP)
+	cfg.server.cors, corsErr = resolveCORS(corsSources{
+		allowedOrigins:             setting[string, []string]{flag: *allowedOriginsFlag, set: allowedOriginsSet, file: fileServer.AllowedOrigins},
+		allowAll:                   setting[bool, bool]{flag: *allowAllOriginsFlag, set: allowAllSet, file: fileServer.AllowAllOrigins},
+		disableLocalhostProtection: disableLHP,
+	})
 	if corsErr != nil {
 		return cliConfig{}, corsErr
 	}
@@ -362,6 +366,17 @@ func parseCLI(args []string) (cliConfig, error) {
 		}
 	}
 	return cfg, err
+}
+
+// setting carries one config key from its command-line and config-file
+// sources: the flag value, whether the flag counts as given, and the config
+// file value (nil = key absent). The two types differ where the forms do
+// (e.g. a CSV flag vs a JSON array in the file). The precedence between the
+// sources, and any env-var tier, stays with the key's resolver.
+type setting[F, C any] struct {
+	flag F
+	set  bool
+	file *C
 }
 
 // flagOrFile applies the flag > config file precedence for one setting: the

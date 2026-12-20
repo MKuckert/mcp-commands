@@ -20,7 +20,8 @@ before any code changed.
       `serverConfig` and `diagnosticConfig`. `parseCLI` resolves it once and
       assigns it to both. `runListTools(env, tools toolSetConfig)`.
 - [ ] D3: `resolveCORS(src corsSources)` with a generic
-      `setting[T]{flag T; set bool; file *T}` for the allowed-origins and
+      `setting[F, C]{flag F; set bool; file *C}` (flag and file types differ
+      for allowed-origins: CSV string vs JSON array) for the allowed-origins and
       allow-all keys. `flagOrFile` callers are not migrated (out of scope).
 - [ ] D4: `extractFrontmatter(path, log) (toolDescriptor, error)`, where
       `toolDescriptor{Description, Params, Timeout}`. It is not embedded in
@@ -34,3 +35,4 @@ before any code changed.
 ## Progress log
 - D1 done: executeTool takes toolCall + toolRunSettings.
 - D2 done: toolSetConfig embedded in serverConfig/diagnosticConfig; runListTools takes it.
+- D3 done: setting needs two type parameters (CSV flag vs array file for allowed-origins).

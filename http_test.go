@@ -610,7 +610,11 @@ func TestResolveCORS(t *testing.T) {
 			t.Setenv(allowedOriginsEnvVar, tt.originsEnv)
 			t.Setenv(allowAllOriginsEnvVar, tt.allowAllEnv)
 
-			got, err := resolveCORS(tt.flag, tt.originsSet, tt.fileOrigins, tt.allowAllFlag, tt.allowAllSet, tt.fileAllowAll, tt.disableLocalhp)
+			got, err := resolveCORS(corsSources{
+				allowedOrigins:             setting[string, []string]{flag: tt.flag, set: tt.originsSet, file: tt.fileOrigins},
+				allowAll:                   setting[bool, bool]{flag: tt.allowAllFlag, set: tt.allowAllSet, file: tt.fileAllowAll},
+				disableLocalhostProtection: tt.disableLocalhp,
+			})
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error, got nil (%+v)", got)
