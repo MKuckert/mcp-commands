@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -163,17 +164,18 @@ func (r *toolRegistry) addToolLocked(tool discoveredTool) {
 	}
 
 	handlerFunc := mcp.ToolHandler(func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		parsedArgs, err := parseToolArguments(req.Params.Arguments)
+		parsedArgs, err := decodeToolArguments(req.Params.Arguments, validator)
 		if err != nil {
+			// Both fields are client-controlled and bounded (see the
+			// constants).
+			r.log.Warn("tool call rejected", "tool", tool.Name, "params", boundLogValue(string(req.Params.Arguments), maxWarnParamsBytes), "error", boundLogValue(err.Error(), maxValidationErrorBytes))
+			var invalid *invalidArgumentsError
+			if errors.As(err, &invalid) {
+				return textResult(err.Error(), true), nil
+			}
 			// Malformed arguments JSON: the SDK also reports it as a
-			// protocol error; the app-side WARN keeps it greppable. Both
-			// fields are client-controlled and bounded (see the constants).
-			r.log.Warn("tool call rejected", "tool", tool.Name, "params", boundLogValue(string(req.Params.Arguments), maxWarnParamsBytes), "error", boundLogValue(err.Error(), maxValidationErrorBytes))
+			// protocol error; the app-side WARN keeps it greppable.
 			return nil, err
-		}
-		if err := validateToolArguments(parsedArgs, validator); err != nil {
-			r.log.Warn("tool call rejected", "tool", tool.Name, "params", boundLogValue(string(req.Params.Arguments), maxWarnParamsBytes), "error", boundLogValue(err.Error(), maxValidationErrorBytes))
-			return textResult(err.Error(), true), nil
 		}
 		// Capacity check after validation: malformed calls must not
 		// consume a slot. At capacity, fail cleanly so clients retry

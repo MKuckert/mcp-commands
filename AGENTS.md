@@ -115,11 +115,14 @@ allowed") — `--rebase` or `--merge` are the options when the user asks.
 Note: `GET /repos/…/rules/refs/heads/main` returns 404 for the app token —
 the protection can't be inspected via API, only learned from the push error.
 
-### GitHub authentication in this sandbox
+### GitHub access
 
-No personal auth is configured. Mint a temporary app token (≤ 1 h, re-mint on
-401) and use the askpass pattern — git's smart-HTTP needs Basic auth, Bearer
-headers fail with `remote: invalid credentials`:
+Check which sandbox you are in before any GitHub step (push, PR, review
+comments): `test -d /workspace/gh-bot`.
+
+**Container sandbox (`/workspace/gh-bot` exists).** Mint a temporary app token
+(≤ 1 h, re-mint on 401) and use the askpass pattern — git's smart-HTTP needs
+Basic auth, Bearer headers fail with `remote: invalid credentials`:
 
 ```sh
 export GITHUB_TOKEN=$(cd /workspace/gh-bot && ./token.sh)   # note the ./ ; bare token.sh is not on PATH
@@ -130,6 +133,16 @@ rm -f .askpass.sh
 
 `gh` CLI calls read `$GITHUB_TOKEN` directly (Bearer is fine for the API).
 Keep the token in a shell variable only — never in files, URLs, or logs.
+
+**nono sandbox on the macOS host (no `/workspace/gh-bot`).** The sandbox holds
+no GitHub credentials: `~/.config/gh` is not granted and `~/.ssh` is denied, so
+`gh` and SSH `git push` fail. `!` commands run inside the same sandbox and fail
+the same way. Reads still work: the repo is public and the network is open, so
+fetch PRs and review feedback unauthenticated with `curl` against
+`https://api.github.com/repos/MKuckert/mcp-commands/…` (`pulls?head=MKuckert:<branch>`,
+`pulls/<N>/comments`, `pulls/<N>/reviews`, `issues/<N>/comments`). For writes
+(`git push`, `gh pr create`, review replies), finish everything local, then
+hand the user the exact commands to run in a terminal outside the sandbox.
 
 ## The Skills
 

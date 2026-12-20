@@ -95,7 +95,7 @@ func run(ctx context.Context, env liveEnv, cfg serverConfig) error {
 	if cfg.watch {
 		watchCh := make(chan error, 1)
 		go func() {
-			watchCh <- watchTools(sigCtx, env, scriptsAbs, registry, tools)
+			watchCh <- watchTools(sigCtx, env, scriptsAbs, registry)
 		}()
 		watchDone = watchCh
 	}
@@ -146,9 +146,7 @@ func run(ctx context.Context, env liveEnv, cfg serverConfig) error {
 			default:
 			}
 			env.log.Info("shutting down", "reason", reason)
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer shutdownCancel()
-			_ = serverHTTP.Shutdown(shutdownCtx)
+			shutdownHTTP(env.log, serverHTTP, httpShutdownGrace)
 			close(shutdownDone)
 		}()
 
@@ -274,4 +272,19 @@ func run(ctx context.Context, env liveEnv, cfg serverConfig) error {
 	}
 	stopped()
 	return nil
+}
+
+// httpShutdownGrace is how long in-flight HTTP requests (tool calls) get to
+// finish once the server is asked to stop.
+const httpShutdownGrace = 5 * time.Second
+
+// shutdownHTTP stops srv, giving in-flight requests grace to finish. Requests
+// still running afterwards are cut off, so the log says so instead of the
+// shutdown looking clean.
+func shutdownHTTP(log *slog.Logger, srv *http.Server, grace time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		log.Warn("HTTP server shutdown incomplete", "error", err)
+	}
 }

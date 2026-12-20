@@ -22,7 +22,7 @@ var serverModeFlagNames = []string{"host", "port", "api-key", "api-key-file", "t
 // the process exits after the diagnostic completes, except the live
 // --list-tools --watch mode, which runs until SIGINT/SIGTERM. Result content
 // goes to stdout; warnings and operational errors go to stderr.
-func runDiagnostic(env liveEnv, diag diagnostic) int {
+func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 	if len(diag.ignoredFlags) > 0 {
 		env.log.Warn("ignoring server-mode flags in diagnostic mode", "flags", strings.Join(diag.ignoredFlags, ", "))
 	}
@@ -87,18 +87,19 @@ func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Dura
 		return 1, errors.New(msg)
 	}
 
-	args, err := parseToolArguments([]byte(paramsRaw))
-	if err != nil {
-		return 1, fmt.Errorf("invalid --params %q: %w", paramsRaw, err)
-	}
-
 	validator, err := resolveInputSchema(buildInputSchema(tool.Params))
 	if err != nil {
 		return 1, fmt.Errorf("invalid input schema for tool %q: %w", name, err)
 	}
-	if err := validateToolArguments(args, validator); err != nil {
+	args, err := decodeToolArguments([]byte(paramsRaw), validator)
+	var invalid *invalidArgumentsError
+	switch {
+	case errors.As(err, &invalid):
+		// A tool-level rejection, reported like any failed tool result.
 		fmt.Fprintln(env.stdout, err.Error())
 		return 1, nil
+	case err != nil:
+		return 1, fmt.Errorf("invalid --params %q: %w", paramsRaw, err)
 	}
 
 	result, err := executeTool(context.Background(), env.log, name, tool.Path, args, paramsRaw, nil, resolveToolTimeout(tool, globalTimeout), dirAbs)

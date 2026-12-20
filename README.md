@@ -116,6 +116,10 @@ The server validates arguments against the tool's published JSON Schema **before
 
 Arguments are passed directly to the subprocess via `exec` — no shell is involved, so there is no shell injection.
 
+Scripts inherit the server's environment **except `MCP_COMMANDS_API_KEY`**: the bearer token guards the server and is never handed to a tool (or anything it spawns).
+
+This is defence in depth, **not isolation**. Tools run as the server's user, so a tool can still read every secret the server can: on Linux `/proc/<server-pid>/environ` (the environment the server started with, key included), `/proc/<server-pid>/cmdline` (an `--api-key` value, or the `--api-key-file` path), and the key file itself. In the container the server is PID 1, so a tool that reads arbitrary files — e.g. one a prompt-injected model calls on `/proc/1/environ` — returns the token to the client. If tools must not be able to learn the token, run them as a different user (e.g. a wrapper script that drops to another UID) or in a separate container; `hidepid` on `/proc` does not help, as it only hides other users' processes.
+
 ### Output and Trust
 
 The script's stdout and stderr are returned wrapped in `<stdout>`/`<stderr>` tags so the LLM can tell the streams apart. Combined output is capped at **1 MiB**, with a trailing truncation notice when the cap is exceeded.
@@ -139,10 +143,10 @@ mcp-commands --dir /path/to/workdir --scripts /path/to/scripts --port 8080
 ```
 
 - `--host` selects the bind address (default `127.0.0.1`; use `0.0.0.0` to reach other devices).
-- **Non-loopback binds require auth (0.8.0):** binding to a non-loopback address (`--host 0.0.0.0`, a LAN IP, a non-IP hostname) without a token **refuses to start** — an unauthenticated HTTP server is a remote command-execution endpoint:
+- **Non-loopback binds require auth (0.8.0):** binding to a non-loopback address (`--host 0.0.0.0`, a LAN IP, any hostname other than `localhost`) without a token **refuses to start** — an unauthenticated HTTP server is a remote command-execution endpoint:
 
   ```
-  ERROR@10:00:00 refusing to start unauthenticated HTTP server on non-loopback host "0.0.0.0": set --api-key (or MCP_COMMANDS_API_KEY), or pass --insecure-no-auth explicitly to accept the risk
+  ERROR@10:00:00 refusing to start unauthenticated HTTP server on non-loopback host "0.0.0.0": set --api-key, MCP_COMMANDS_API_KEY, or server.api-key in the config file, or pass --insecure-no-auth explicitly to accept the risk
   ```
 
   The escape hatch `--insecure-no-auth` starts it anyway with a loud `UNAUTHENTICATED` warning; use it only for trusted networks.
@@ -370,7 +374,7 @@ The file is read and validated at startup, before the server starts; an invalid 
 - **1 MiB size cap** — a larger file fails fast as a likely wrong path.
 - **All keys are optional, kebab-case; unknown keys are rejected.** The file is validated against the JSON Schema shipped at [`config.schema.json`](https://github.com/MKuckert/mcp-commands/blob/main/config.schema.json) in the repository root (and embedded into the binary); point your editor's JSON validation at it for inline errors and autocompletion. The `$schema` property is accepted for editor support (e.g. `"https://raw.githubusercontent.com/MKuckert/mcp-commands/main/config.schema.json"`) and ignored by the server.
 
-**Precedence:** per setting, **CLI flag > environment variable > config file > built-in default**. The exception is the two CORS keys, where a *present* `server.allowed-origins` / `server.allow-all-origins` key takes precedence over its environment variable — precedence there is **CLI flag > present file key > environment variable > built-in default**, so an explicit `[]` or `false` in the file turns off a globally-set env var. A *present* key counts as explicitly set — `false`, `0`, or `[]` are deliberate values, exactly like an explicitly-set flag. `--config` is a CLI-only flag and never a key in the file.
+**Precedence:** per setting, **CLI flag > environment variable > config file > built-in default**. The exception is the two CORS keys, where a *present* `server.allowed-origins` / `server.allow-all-origins` key takes precedence over its environment variable — precedence there is **CLI flag > present file key > environment variable > built-in default**, so an explicit `[]` or `false` in the file turns off a globally-set env var. A *present* key counts as explicitly set — `false`, `0`, or `[]` are deliberate values, exactly like an explicitly-set flag. The one exception on the flag side: an *empty* `--dir=` or `--scripts=` is not a usable directory, so it does not count as set and falls through to the file's `dir`/`scripts`. `--config` is a CLI-only flag and never a key in the file.
 
 Top-level keys:
 
@@ -448,13 +452,19 @@ Container (the included `Containerfile` wraps a prebuilt release binary; configu
 | `MCP_COMMANDS_DIR` | `/work` | Tool working directory |
 | `MCP_COMMANDS_SCRIPTS` | `/scripts` | Scripts directory |
 | `MCP_COMMANDS_TIMEOUT` | binary's 5m | Per-tool timeout, e.g. `5m` |
-| `MCP_COMMANDS_WATCH` | off | `1`/`true`/`yes` = hot-reload scripts |
+| `MCP_COMMANDS_WATCH` | off | `1`/`true`/`yes` (case-insensitive) = hot-reload scripts; empty = off; any other value is a startup error, like the binary's own boolean env vars |
 | `MCP_COMMANDS_API_KEY`, `MCP_COMMANDS_ALLOWED_ORIGINS`, `MCP_COMMANDS_ALLOW_ALL_ORIGINS`, `LOG_LEVEL` | — | The binary's native env vars, passed through |
 
 ```bash
 docker build -t mcp-commands .   # pin a release with --build-arg MCP_COMMANDS_VERSION=<version>, a platform with --platform linux/<amd64|arm64>
 docker run -p 8080:8080 -v ./my-scripts:/scripts -e MCP_COMMANDS_API_KEY=... mcp-commands
 ```
+
+With `--config` among the container arguments, the four defaults above (`0.0.0.0`, `8080`, `/work`, `/scripts`) are **not** passed: a flag always beats the file, so they would mask the file's `server.host`, `server.port`, `dir`, and `scripts`. Only the `MCP_COMMANDS_HOST`/`PORT`/`DIR`/`SCRIPTS` variables you actually set become flags. Mount the file and pass it, e.g. `docker run … -v ./mcp.jsonc:/etc/mcp.jsonc mcp-commands --config /etc/mcp.jsonc`.
+
+The image verifies the downloaded release archive against the release's `checksums.txt`. Its `HEALTHCHECK` probes the HTTP listener the server was started with — the last `--host`/`--port` in its arguments, so explicit container args such as `--port 9090` are followed, else `MCP_COMMANDS_HOST`/`MCP_COMMANDS_PORT` and the defaults above (any HTTP response, including a `401`, counts as alive). If the port comes only from a `--config` file, pass it as `--port` or `MCP_COMMANDS_PORT` too, or override the health check. With port `0` (stdio) it checks that tool discovery succeeds instead.
+
+Tools in the container run as the same user as the server (PID 1), so any tool able to read files can read `/proc/1/environ` and with it `MCP_COMMANDS_API_KEY` — see [Argument Translation](#argument-translation) above for what that means and how to isolate tools.
 
 The container only sees what you mount — for bridging the host toolchain into a sandbox, run the bare binary on the host over HTTP instead.
 

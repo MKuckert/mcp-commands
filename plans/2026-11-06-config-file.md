@@ -2,8 +2,10 @@
 
 **Branch:** `feature/config-file` (from `main` @ `b318797`, worktree `/workspace/mcp-commands-config-file`)
 **Relay:** `config-file` (packet: `.pi-web/relays/config-file/`)
-Status: complete — delivered as PR #42 (2026-11-07, relay legs 8–9); round-2
-review remediation committed (leg 12), re-push pending (leg 13)
+Status: complete — delivered as PR #42 (2026-11-07, relay legs 8–9), round-2
+review remediation included; merged to `main` (`2f2e179`) and released as
+v0.13.0. The open JSONC CR line-ending item was fixed in
+`plans/2026-12-19-full-repo-review-fixes.md`.
 
 ## Scope
 

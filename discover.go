@@ -18,9 +18,17 @@ const (
 	scanTimeoutPrefix     = "Timeout:"
 )
 
+// paramType is a declared parameter type: one of the keys of paramTypes.
+type paramType string
+
+// paramTypes is the accepted set of frontmatter parameter types (anything
+// else on a Param: annotation is skipped with a warning), each mapped to its
+// short form in a --list-tools signature.
+var paramTypes = map[paramType]string{"string": "str", "number": "num", "boolean": "bool"}
+
 type paramSpec struct {
-	Name        string // validated against argumentKeyPattern
-	Type        string // "string" | "number" | "boolean"
+	Name        string    // validated against argumentKeyPattern
+	Type        paramType // a paramTypes key
 	Required    bool
 	Description string
 }
@@ -53,13 +61,22 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 		}
 
 		filePath := filepath.Join(scriptsDir, entry.Name())
+		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		skip := func(why string, err error) {
+			log.Warn("skipping tool: "+why, "file", entry.Name(), "name", name, "error", err)
+		}
+		// An entry that cannot be resolved or inspected (a broken symlink, a
+		// permission-denied target) would otherwise vanish from the tool set
+		// without a trace: warn and name the tool that is now missing.
 		resolvedPath, err := filepath.EvalSymlinks(filePath)
 		if err != nil {
+			skip("cannot resolve script path (broken symlink?)", err)
 			continue
 		}
 
 		fileInfo, err := os.Stat(resolvedPath)
 		if err != nil {
+			skip("cannot stat script", err)
 			continue
 		}
 
@@ -67,8 +84,14 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 			continue
 		}
 
-		description, params, timeout := extractFrontmatter(resolvedPath, log)
-		name := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
+		description, params, timeout, err := extractFrontmatter(resolvedPath, log)
+		if err != nil {
+			// Registering it with an empty description and no params would
+			// advertise placeholder metadata for a script that is likely
+			// not runnable either.
+			skip("cannot read script", err)
+			continue
+		}
 
 		// Name collisions (a.sh and a.py both register as "a") are first-
 		// wins in ReadDir (i.e. filename) order, with a loud warning — the
@@ -133,13 +156,14 @@ func isWindowsExecutable(name string) bool {
 // and the first Timeout: value. First-occurrence wins: `timeoutSeen` is set
 // on the first Timeout: line even when it is invalid (which logs a warning
 // record and yields nil, so the global applies), so later valid values are
-// ignored. nil when undeclared, &0 for NONE/0. An unreadable file yields
-// zero values. A line exceeding the scanner buffer aborts the scan early and
-// logs a warning record; the metadata read so far is returned.
-func extractFrontmatter(filePath string, log *slog.Logger) (description string, params []paramSpec, timeout *time.Duration) {
+// ignored. nil when undeclared, &0 for NONE/0. An unreadable file returns
+// an error (the caller skips the tool). A line exceeding the scanner buffer
+// aborts the scan early and logs a warning record; the metadata read so far
+// is returned.
+func extractFrontmatter(filePath string, log *slog.Logger) (description string, params []paramSpec, timeout *time.Duration, err error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", []paramSpec{}, nil
+		return "", nil, nil, err
 	}
 	defer file.Close()
 
@@ -193,12 +217,8 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 		log.Warn("frontmatter is incomplete; using the metadata read so far", "file", filePath, "error", err)
 	}
 
-	return description, params, timeout
+	return description, params, timeout, nil
 }
-
-// paramTypes is the accepted set of frontmatter parameter types. Anything
-// else on a Param: annotation is skipped with a warning.
-var paramTypes = map[string]bool{"string": true, "number": true, "boolean": true}
 
 // warnParam logs the single warning shape shared by every rejected
 // Param: annotation variant.
@@ -234,7 +254,7 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 	}
 
 	name := tokens[0]
-	paramType := tokens[1]
+	typ := paramType(tokens[1])
 	requiredToken := tokens[2]
 
 	// Validate name against argumentKeyPattern
@@ -244,8 +264,8 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 	}
 
 	// Validate type
-	if !paramTypes[paramType] {
-		warnParam(filePath, fmt.Sprintf("type must be string, number, or boolean, got %q", paramType), fullLine, log)
+	if _, ok := paramTypes[typ]; !ok {
+		warnParam(filePath, fmt.Sprintf("type must be string, number, or boolean, got %q", typ), fullLine, log)
 		return paramSpec{}, fmt.Errorf("invalid type")
 	}
 
@@ -263,7 +283,7 @@ func parseParamAnnotation(annotation, filePath, fullLine string, log *slog.Logge
 
 	return paramSpec{
 		Name:        name,
-		Type:        paramType,
+		Type:        typ,
 		Required:    required,
 		Description: description,
 	}, nil

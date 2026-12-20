@@ -541,3 +541,33 @@ func TestFlagParseErrorUnwrap(t *testing.T) {
 		t.Errorf("Error() = %q, want it to contain %q", err.Error(), "inner failure")
 	}
 }
+
+// TestFlagOrFile pins the flag > config file rule every server key shares:
+// an explicitly given flag always wins (even at its zero value), an absent
+// flag yields to a present file key, and an absent key keeps the flag default.
+// The winning source is named for error messages.
+func TestFlagOrFile(t *testing.T) {
+	t.Parallel()
+	filePort := 9000
+	for _, tc := range []struct {
+		name       string
+		flagGiven  bool
+		file       *int
+		want       int
+		wantSource string
+	}{
+		{name: "given_flag_wins", flagGiven: true, file: &filePort, want: 0, wantSource: "--port"},
+		{name: "absent_flag_yields_to_file", flagGiven: false, file: &filePort, want: 9000, wantSource: "server.port"},
+		{name: "absent_key_keeps_flag", flagGiven: false, file: nil, want: 0, wantSource: "--port"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, source := flagOrFileWithSource(0, tc.flagGiven, tc.file, "--port", "server.port")
+			if got != tc.want || source != tc.wantSource {
+				t.Errorf("flagOrFileWithSource = (%d, %q), want (%d, %q)", got, source, tc.want, tc.wantSource)
+			}
+			if plain := flagOrFile(0, tc.flagGiven, tc.file); plain != tc.want {
+				t.Errorf("flagOrFile = %d, want %d", plain, tc.want)
+			}
+		})
+	}
+}

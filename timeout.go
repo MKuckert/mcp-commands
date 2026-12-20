@@ -14,13 +14,17 @@ const (
 	toolKillWaitDelay = 5 * time.Second // Wait backstop after a deadline kill
 )
 
-// timeoutUnits maps the allowed duration units to their values. Sub-second
-// units are not meaningful for tool timeouts and are deliberately absent;
-// tokens are matched prefix-based, so "1h30m5s" and "1h 30m 5s" both parse.
-var timeoutUnits = map[string]time.Duration{
-	"s": time.Second,
-	"m": time.Minute,
-	"h": time.Hour,
+// timeoutUnits lists the allowed duration units with their values, in match
+// order. Sub-second units are not meaningful for tool timeouts and are
+// deliberately absent; tokens are matched prefix-based, so "1h30m5s" and
+// "1h 30m 5s" both parse.
+var timeoutUnits = []struct {
+	unit  string
+	value time.Duration
+}{
+	{"s", time.Second},
+	{"m", time.Minute},
+	{"h", time.Hour},
 }
 
 // parseTimeoutDuration parses a formatted timeout duration string: a list of
@@ -79,9 +83,9 @@ func parseTimeoutDuration(raw string) (time.Duration, error) {
 // matchTimeoutUnit matches a unit at the start of s and returns its
 // multiplier plus the remainder of the string.
 func matchTimeoutUnit(s string) (time.Duration, string, bool) {
-	for _, unit := range []string{"s", "m", "h"} {
-		if strings.HasPrefix(s, unit) {
-			return timeoutUnits[unit], s[len(unit):], true
+	for _, u := range timeoutUnits {
+		if strings.HasPrefix(s, u.unit) {
+			return u.value, s[len(u.unit):], true
 		}
 	}
 	return 0, "", false

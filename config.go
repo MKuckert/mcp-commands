@@ -194,8 +194,9 @@ func normalizeNumbers(v any) (any, error) {
 }
 
 // stripJSONCComments removes // line comments and /* block */ comments from
-// JSONC content. Comment bytes are replaced with spaces (newlines kept) so
-// byte offsets in later parse errors still point at the original file.
+// JSONC content. Comment bytes are replaced with spaces (line breaks, LF and
+// CR, kept) so byte offsets in later parse errors still point at the
+// original file.
 // Comment sequences inside string literals are untouched.
 func stripJSONCComments(raw []byte) ([]byte, error) {
 	out := make([]byte, len(raw))
@@ -222,9 +223,11 @@ func stripJSONCComments(raw []byte) ([]byte, error) {
 			out[i] = c
 			i++
 		case c == '/' && i+1 < len(raw) && raw[i+1] == '/':
-			// Line comment: space out until the newline; the newline itself
-			// falls through to the next iteration and is preserved.
-			for i < len(raw) && raw[i] != '\n' {
+			// Line comment: space out until the line break (LF, or CR for
+			// CR-only and CRLF files — a CR-only file has no LF, so stopping
+			// only at LF would swallow the rest of the document); the break
+			// itself falls through to the next iteration and is preserved.
+			for i < len(raw) && raw[i] != '\n' && raw[i] != '\r' {
 				out[i] = ' '
 				i++
 			}
@@ -239,8 +242,8 @@ func stripJSONCComments(raw []byte) ([]byte, error) {
 					closed = true
 					break
 				}
-				if raw[i] == '\n' {
-					out[i] = '\n' // keep line structure for error offsets
+				if raw[i] == '\n' || raw[i] == '\r' {
+					out[i] = raw[i] // keep line structure for error offsets
 				} else {
 					out[i] = ' '
 				}

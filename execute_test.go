@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -330,10 +333,15 @@ func TestValidateRequiredParams(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = validateToolArguments(tt.args, validator)
+			raw, err := json.Marshal(tt.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = decodeToolArguments(raw, validator)
 			if tt.wantErr {
-				if err == nil {
-					t.Fatal("expected error, got nil")
+				var invalid *invalidArgumentsError
+				if !errors.As(err, &invalid) {
+					t.Fatalf("expected *invalidArgumentsError, got %v", err)
 				}
 				if tt.errSubstr != "" && !strings.Contains(err.Error(), tt.errSubstr) {
 					t.Fatalf("expected error containing %q, got %q", tt.errSubstr, err.Error())
@@ -445,6 +453,122 @@ func TestExecuteToolOutcomeParamsCaps(t *testing.T) {
 			t.Error("TRACE record: params must be raw (uncapped)")
 		}
 	})
+}
+
+// TestExecuteToolOutcomeCommandCaps pins the command-field bound: the
+// command line embeds every argument value verbatim, so it gets the same
+// per-level caps as params (WARN ≤ maxWarnParamsBytes, DEBUG ≤
+// maxDebugParamsBytes, TRACE raw) — including the start-failed path, which
+// an oversized argument reaches via E2BIG.
+func TestExecuteToolOutcomeCommandCaps(t *testing.T) {
+	t.Parallel()
+	tmpDir := t.TempDir()
+	writeScript(t, filepath.Join(tmpDir, "ok.sh"), "#!/bin/bash\necho hello\n")
+	writeScript(t, filepath.Join(tmpDir, "fail.sh"), "#!/bin/bash\nexit 3\n")
+
+	// Only the argument value carries the run; params stays tiny.
+	args := map[string]any{"p": strings.Repeat("b", 100*1024)}
+
+	run := func(t *testing.T, path string) string {
+		t.Helper()
+		var logBuf bytes.Buffer
+		log := slog.New(newLogHandler(&logBuf, levelTrace))
+		_, _ = executeTool(context.Background(), log, "t", path, args, `{}`, nil, 5*time.Second, tmpDir)
+		return logBuf.String()
+	}
+	line := func(t *testing.T, logs, prefix string) string {
+		t.Helper()
+		for _, l := range strings.Split(logs, "\n") {
+			if strings.HasPrefix(l, prefix) {
+				return l
+			}
+		}
+		t.Fatalf("no %s record in:\n%s", prefix, logs)
+		return ""
+	}
+
+	for _, tc := range []struct {
+		name, path, level string
+		max               int
+	}{
+		{name: "nonzero-exit", path: filepath.Join(tmpDir, "fail.sh"), level: "WARN@", max: maxWarnParamsBytes},
+		{name: "start-failed", path: filepath.Join(tmpDir, "missing.sh"), level: "WARN@", max: maxWarnParamsBytes},
+		{name: "success", path: filepath.Join(tmpDir, "ok.sh"), level: "DEBUG@", max: maxDebugParamsBytes},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := run(t, tc.path)
+			bounded := line(t, logs, tc.level)
+			if strings.Contains(bounded, strings.Repeat("b", tc.max+1)) {
+				t.Errorf("%s record: command exceeds %d bytes", tc.level, tc.max)
+			}
+			if !strings.Contains(bounded, "command=") || !strings.Contains(bounded, "\u2026") {
+				t.Errorf("%s record: command not truncated with a marker: %.200s", tc.level, bounded)
+			}
+			if !strings.Contains(line(t, logs, "TRACE@"), strings.Repeat("b", 100*1024)) {
+				t.Error("TRACE record: command must be raw (uncapped)")
+			}
+		})
+	}
+}
+
+// TestToolEnvDropsAPIKey: the bearer token never reaches a tool's
+// environment (any case spelling); everything else passes through in order.
+func TestToolEnvDropsAPIKey(t *testing.T) {
+	t.Parallel()
+	in := []string{"PATH=/bin", apiKeyEnvVar + "=s3cret", "HOME=/h", strings.ToLower(apiKeyEnvVar) + "=x", apiKeyEnvVar + "X=keep"}
+	got := toolEnv(in)
+	want := []string{"PATH=/bin", "HOME=/h", apiKeyEnvVar + "X=keep"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("toolEnv = %q, want %q", got, want)
+	}
+}
+
+// TestExecuteToolHidesAPIKey runs a real script: the server's API key env var
+// is invisible to it, while other variables still pass through.
+func TestExecuteToolHidesAPIKey(t *testing.T) {
+	// t.Setenv: not parallel.
+	t.Setenv(apiKeyEnvVar, "s3cret")
+	t.Setenv("MCP_COMMANDS_TEST_PASSTHROUGH", "visible")
+	tmpDir := t.TempDir()
+	script := filepath.Join(tmpDir, "env.sh")
+	writeScript(t, script, "#!/bin/sh\nenv\n")
+
+	result, err := executeTool(context.Background(), testDiscardLogger, "env", script, nil, "{}", nil, 5*time.Second, tmpDir)
+	if err != nil {
+		t.Fatalf("executeTool: %v", err)
+	}
+	out := result.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(out, "s3cret") || strings.Contains(out, apiKeyEnvVar+"=") {
+		t.Errorf("tool saw the API key:\n%s", out)
+	}
+	if !strings.Contains(out, "MCP_COMMANDS_TEST_PASSTHROUGH=visible") {
+		t.Errorf("other environment variables must pass through:\n%s", out)
+	}
+}
+
+// TestExecuteToolSetsPWD pins that hiding the API key keeps exec's PWD
+// update: a tool run in dir sees PWD=dir, not the server's startup
+// directory (a non-nil cmd.Env disables exec's implicit PWD handling).
+// The tool is Python, not sh: a POSIX shell repairs a stale PWD itself and
+// would hide the bug.
+func TestExecuteToolSetsPWD(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	workDir := t.TempDir()
+	script := filepath.Join(t.TempDir(), "pwd.py")
+	writeScript(t, script, "#!"+python+"\nimport os\nprint('PWD=' + os.environ.get('PWD', ''))\n")
+
+	result, err := executeTool(context.Background(), testDiscardLogger, "pwd", script, nil, "{}", nil, 5*time.Second, workDir)
+	if err != nil {
+		t.Fatalf("executeTool: %v", err)
+	}
+	out := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(out, "PWD="+workDir+"\n") {
+		t.Errorf("tool output = %q, want PWD=%s", out, workDir)
+	}
 }
 
 func TestBoundedWriter(t *testing.T) {
@@ -830,5 +954,23 @@ func TestExecuteToolOutputStaysOneLine(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), `line1\nline2`) {
 		t.Errorf("log = %q, want the newlines \n-escaped inside the value", logBuf.String())
+	}
+}
+
+// TestDecodeToolArgumentsMalformed: a payload that is not a single JSON
+// object is a plain (malformed) error, never an *invalidArgumentsError — the
+// MCP handler maps the two to a protocol error vs. a tool result.
+func TestDecodeToolArgumentsMalformed(t *testing.T) {
+	t.Parallel()
+	validator, err := resolveInputSchema(buildInputSchema(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`[1]`, `{"a":1} {}`, `"x"`} {
+		_, err := decodeToolArguments(json.RawMessage(raw), validator)
+		var invalid *invalidArgumentsError
+		if err == nil || errors.As(err, &invalid) {
+			t.Errorf("decodeToolArguments(%s) = %v, want a malformed-payload error", raw, err)
+		}
 	}
 }

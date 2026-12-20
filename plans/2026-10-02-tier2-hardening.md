@@ -3,7 +3,7 @@
 **Branch:** `fix/tier2-hardening` (from `main` @ 15e7da7, post-Tier-1)
 **Target version:** v0.8.1
 **Source of truth:** `REVIEW.md` §Tier 2 (+ F-23 from Tier 4, rides along per its "can ride along with anything" note).
-Status: **Complete** — all units landed; pending Code Reviewer sign-off (checkboxes are the reviewer's, this tick list tracks landing).
+Status: **Complete** — all units landed and released (v0.8.1). Closed out on 2026-12-19 by the full-repository review; `REVIEW.md` has since been removed (`9b51ce8`), so its references below are historical.
 
 ## Scope
 

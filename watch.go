@@ -149,15 +149,15 @@ func watchChanges(ctx context.Context, env liveEnv, scriptsDir string, onRescan 
 				if !matched {
 					continue
 				}
-				relevant := event.Op&watchSpecEvents != 0
+				// valid marks the events that arm the debounce (a
+				// create/write/delete/rename on a watched path); other ops are
+				// recorded but inert. Whether the file then yields a tool is
+				// decided by the rescan's own filter.
+				valid := event.Op&watchSpecEvents != 0
 				// Per-file-event record (N11): the raw event stream feeding
-				// the debounced rescan. valid marks the events that arm the
-				// debounce (a create/write/delete/rename on a watched path);
-				// other ops are recorded but inert. Whether the file then
-				// yields a tool is decided by the rescan's own filter.
-				valid := relevant
+				// the debounced rescan.
 				env.log.Debug("watch event", "path", event.Name, "op", event.Op.String(), "valid", valid)
-				if relevant {
+				if valid {
 					if !debounceActive {
 						debounceActive = true
 						debounceTimer.Reset(watchDebounceDelay)
@@ -190,20 +190,17 @@ func watchChanges(ctx context.Context, env liveEnv, scriptsDir string, onRescan 
 }
 
 // watchTools watches the scripts directory and re-discovers + re-registers
-// the tools on every debounced change. initialTools is the set the caller
-// already discovered and registered at startup: the initial registration is
-// re-asserted from it (no second directory scan before the watcher is ready,
-// which used to duplicate the caller's scan and re-emit identical tool
-// registrations, N list_changed notifications, at boot) and the guaranteed
-// post-readiness rescan skips it entirely when the registry already matches.
+// the tools on every debounced change. The caller has already discovered and
+// registered the startup set (no second directory scan before the watcher is
+// ready), and the guaranteed post-readiness rescan skips re-registration
+// entirely when the registry already matches.
 // Symlinked tools whose targets live outside the directory are not watched
 // directly (deliberate simplification, documented in the README): editing
 // such a target keeps working at call time, and its registered metadata
 // refreshes the next time the link itself changes or the server restarts.
 // Setup failures and channel closures are returned as errors; only
 // context.Canceled signals a clean shutdown.
-func watchTools(ctx context.Context, env liveEnv, scriptsDir string, registry *toolRegistry, initialTools []discoveredTool) error {
-	registry.replaceIfChanged(initialTools)
+func watchTools(ctx context.Context, env liveEnv, scriptsDir string, registry *toolRegistry) error {
 	return watchChanges(ctx, env, scriptsDir, func() {
 		// After debounce delay, rediscover tools. The diff-skip avoids
 		// the remove/re-add churn and N list_changed notifications for a
