@@ -11,8 +11,10 @@ import (
 )
 
 // The container scripts (container/*.sh) run against stubs: MCP_COMMANDS_BIN
-// points the scripts at a stub binary, and a stub wget on PATH stands in for
-// busybox wget. Both record their arguments one per line in $STUB_LOG.
+// points the scripts at a stub binary, a stub wget on PATH stands in for
+// busybox wget (both record their arguments one per line in $STUB_LOG), and
+// MCP_COMMANDS_CMDLINE_FILE stands in for the server's /proc/1/cmdline —
+// always set, so a Linux run never reads the test host's real PID 1.
 
 const stubScript = `#!/bin/sh
 for a in "$@"; do printf '%s\n' "$a" >> "$STUB_LOG"; done
@@ -20,13 +22,20 @@ for a in "$@"; do printf '%s\n' "$a" >> "$STUB_LOG"; done
 
 // runContainerScript runs container/<script> with a clean environment (only
 // PATH, the stub hooks, and env) and returns the stub's recorded argv, the
-// script's stderr, and its exit error.
-func runContainerScript(t *testing.T, script string, env []string, args ...string) (argv []string, stderr string, err error) {
+// script's stderr, and its exit error. pid1Argv, when non-nil, is the server
+// argv the script finds in its /proc/1/cmdline stand-in.
+func runContainerScript(t *testing.T, script string, env, pid1Argv []string, args ...string) (argv []string, stderr string, err error) {
 	t.Helper()
 	tmp := t.TempDir()
 	stubBin := filepath.Join(tmp, "mcp-commands")
 	stubDir := filepath.Join(tmp, "path")
 	logPath := filepath.Join(tmp, "stub.log")
+	cmdlinePath := filepath.Join(tmp, "cmdline")
+	if pid1Argv != nil {
+		if err := os.WriteFile(cmdlinePath, []byte(strings.Join(pid1Argv, "\x00")+"\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Mkdir(stubDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +62,7 @@ exit 1
 		"PATH=" + stubDir + ":/usr/bin:/bin",
 		"MCP_COMMANDS_BIN=" + stubBin,
 		"STUB_LOG=" + logPath,
+		"MCP_COMMANDS_CMDLINE_FILE=" + cmdlinePath,
 	}, env...)
 	var errBuf strings.Builder
 	cmd.Stderr = &errBuf
@@ -109,7 +119,7 @@ func TestEntrypointFlags(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			argv, stderr, err := runContainerScript(t, "entrypoint.sh", tc.env, tc.args...)
+			argv, stderr, err := runContainerScript(t, "entrypoint.sh", tc.env, nil, tc.args...)
 			if err != nil {
 				t.Fatalf("entrypoint failed: %v\n%s", err, stderr)
 			}
@@ -141,7 +151,7 @@ func TestEntrypointWatch(t *testing.T) {
 	} {
 		t.Run("value="+tc.value, func(t *testing.T) {
 			t.Parallel()
-			argv, stderr, err := runContainerScript(t, "entrypoint.sh", []string{"MCP_COMMANDS_WATCH=" + tc.value}, "--config", "/c")
+			argv, stderr, err := runContainerScript(t, "entrypoint.sh", []string{"MCP_COMMANDS_WATCH=" + tc.value}, nil, "--config", "/c")
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("entrypoint succeeded with MCP_COMMANDS_WATCH=%q (argv %q), want an error", tc.value, argv)
@@ -161,17 +171,19 @@ func TestEntrypointWatch(t *testing.T) {
 	}
 }
 
-// TestHealthcheckProbe pins P7: the probe targets the configured listener
-// (a wildcard bind on loopback, IPv6 hosts bracketed), any HTTP response is
-// alive, no response is unhealthy, and port 0 (stdio) falls back to
-// --list-tools through the binary.
+// TestHealthcheckProbe pins P7: the probe targets the server's effective
+// listener — the last --host/--port in its argv, else the env vars and image
+// defaults — with a wildcard bind on loopback and IPv6 hosts bracketed. Any
+// HTTP response is alive, no response is unhealthy, and port 0 (stdio) falls
+// back to --list-tools with the server's --config/--dir/--scripts.
 func TestHealthcheckProbe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		env     []string
-		want    string // recorded argv (wget's URL is its last argument)
-		wantErr bool
+		name     string
+		env      []string
+		pid1Argv []string
+		want     string // recorded argv (wget's URL is its last argument)
+		wantErr  bool
 	}{
 		{name: "defaults_probe_loopback", want: "http://127.0.0.1:8080/"},
 		{name: "ipv6_wildcard_probes_loopback", env: []string{"MCP_COMMANDS_HOST=::"}, want: "http://127.0.0.1:8080/"},
@@ -184,10 +196,39 @@ func TestHealthcheckProbe(t *testing.T) {
 			env:  []string{"MCP_COMMANDS_PORT=0", "MCP_COMMANDS_SCRIPTS=/s"},
 			want: "--dir /work --scripts /s --list-tools",
 		},
+		{
+			// PR #44 review: an explicit container arg overrides the env
+			// default, and the probe must follow it.
+			name:     "argv_port_override",
+			pid1Argv: []string{"/usr/local/bin/mcp-commands", "--host", "0.0.0.0", "--port", "8080", "--dir", "/work", "--scripts", "/scripts", "--port", "9090"},
+			want:     "http://127.0.0.1:9090/",
+		},
+		{
+			name:     "argv_beats_env",
+			env:      []string{"MCP_COMMANDS_PORT=8080"},
+			pid1Argv: []string{"mcp-commands", "--port=9091", "-host=::1"},
+			want:     "http://[::1]:9091/",
+		},
+		{
+			name:     "argv_without_port_falls_back_to_env",
+			env:      []string{"MCP_COMMANDS_PORT=7000"},
+			pid1Argv: []string{"mcp-commands", "--config", "/c"},
+			want:     "http://127.0.0.1:7000/",
+		},
+		{
+			name:     "argv_stdio_lists_tools",
+			pid1Argv: []string{"mcp-commands", "--port", "8080", "--dir", "/d", "--scripts", "/s", "--port=0"},
+			want:     "--dir /d --scripts /s --list-tools",
+		},
+		{
+			name:     "argv_stdio_with_config",
+			pid1Argv: []string{"mcp-commands", "--port", "0", "--config", "/etc/mcp.jsonc"},
+			want:     "--config /etc/mcp.jsonc --list-tools",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			argv, stderr, err := runContainerScript(t, "healthcheck.sh", tc.env)
+			argv, stderr, err := runContainerScript(t, "healthcheck.sh", tc.env, tc.pid1Argv)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("healthcheck err = %v, wantErr %v\n%s", err, tc.wantErr, stderr)
 			}

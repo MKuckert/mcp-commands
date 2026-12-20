@@ -462,7 +462,7 @@ docker run -p 8080:8080 -v ./my-scripts:/scripts -e MCP_COMMANDS_API_KEY=... mcp
 
 With `--config` among the container arguments, the four defaults above (`0.0.0.0`, `8080`, `/work`, `/scripts`) are **not** passed: a flag always beats the file, so they would mask the file's `server.host`, `server.port`, `dir`, and `scripts`. Only the `MCP_COMMANDS_HOST`/`PORT`/`DIR`/`SCRIPTS` variables you actually set become flags. Mount the file and pass it, e.g. `docker run … -v ./mcp.jsonc:/etc/mcp.jsonc mcp-commands --config /etc/mcp.jsonc`.
 
-The image verifies the downloaded release archive against the release's `checksums.txt`. Its `HEALTHCHECK` probes the HTTP listener on `MCP_COMMANDS_HOST`/`MCP_COMMANDS_PORT` (any HTTP response, including a `401`, counts as alive); if the port comes only from a `--config` file, set `MCP_COMMANDS_PORT` to match or override the health check.
+The image verifies the downloaded release archive against the release's `checksums.txt`. Its `HEALTHCHECK` probes the HTTP listener the server was started with — the last `--host`/`--port` in its arguments, so explicit container args such as `--port 9090` are followed, else `MCP_COMMANDS_HOST`/`MCP_COMMANDS_PORT` and the defaults above (any HTTP response, including a `401`, counts as alive). If the port comes only from a `--config` file, pass it as `--port` or `MCP_COMMANDS_PORT` too, or override the health check. With port `0` (stdio) it checks that tool discovery succeeds instead.
 
 Tools in the container run as the same user as the server (PID 1), so any tool able to read files can read `/proc/1/environ` and with it `MCP_COMMANDS_API_KEY` — see [Argument Translation](#argument-translation) above for what that means and how to isolate tools.
 

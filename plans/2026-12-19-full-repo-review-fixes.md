@@ -101,3 +101,11 @@ are reviewed statically (no container runtime in the sandbox).
     the key file. Isolation needs a separate UID or container.
   - Not changed: commit `5745ab6` bundles four units; splitting it would
     rewrite the already-pushed branch.
+- 2026-12-20: PR #44 review (Copilot) addressed:
+  - Tools got a stale `PWD` once `cmd.Env` was set (exec only updates PWD
+    when Env is nil): `toolEnv` now filters `cmd.Environ()`; tested with a
+    Python tool (a POSIX shell repairs PWD itself and hid the bug).
+  - The healthcheck ignored explicit container args (`--port 9090`): it now
+    reads the server's argv from `/proc/1/cmdline` (last flag wins), falling
+    back to the env vars and image defaults; the stdio fallback passes the
+    server's `--config`/`--dir`/`--scripts`.
