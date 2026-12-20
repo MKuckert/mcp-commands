@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -414,20 +415,76 @@ func resolveCORS(src corsSources) (corsConfig, error) {
 
 // newBearerAuthHandler wraps next, requiring an
 // "Authorization: Bearer <token>" header that matches token.
-// Mismatches get 401 with a WWW-Authenticate: Bearer header.
-func newBearerAuthHandler(next http.Handler, token string) http.Handler {
+// Mismatches get 401 with a WWW-Authenticate: Bearer header and are
+// reported to failures.
+func newBearerAuthHandler(next http.Handler, token string, failures *authFailureLogger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		header := r.Header.Get("Authorization")
+		scheme, got, ok := strings.Cut(header, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || got == "" {
+			reason := "malformed"
+			if header == "" {
+				reason = "missing"
+			}
+			failures.record(r, reason)
 			reject(w)
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			failures.record(r, "mismatch")
 			reject(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+const (
+	// authFailureLogInterval caps failed-auth records to one per interval:
+	// WARN is on at the default level, so a guessing flood must not become
+	// a log flood. Failures in between are counted, not dropped silently.
+	authFailureLogInterval = time.Second
+	// maxUserAgentLogBytes bounds the client-controlled User-Agent field.
+	maxUserAgentLogBytes = 128
+)
+
+// authFailureLogger reports rejected bearer-auth requests at WARN, at most
+// once per interval. Failures inside the interval increment a counter that
+// the next emitted record carries as suppressed=<n>. The presented token is
+// never logged.
+type authFailureLogger struct {
+	log      *slog.Logger
+	interval time.Duration
+	now      func() time.Time
+
+	mu         sync.Mutex
+	last       time.Time
+	suppressed int
+}
+
+func newAuthFailureLogger(log *slog.Logger) *authFailureLogger {
+	return &authFailureLogger{log: log, interval: authFailureLogInterval, now: time.Now}
+}
+
+// record logs one failed attempt, or counts it when the previous record is
+// younger than the interval. reason is missing, malformed or mismatch.
+func (l *authFailureLogger) record(r *http.Request, reason string) {
+	l.mu.Lock()
+	now := l.now()
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.suppressed++
+		l.mu.Unlock()
+		return
+	}
+	suppressed := l.suppressed
+	l.last, l.suppressed = now, 0
+	l.mu.Unlock()
+
+	args := []any{"remoteAddr", r.RemoteAddr, "reason", reason, "userAgent", boundLogValue(r.UserAgent(), maxUserAgentLogBytes)}
+	if suppressed > 0 {
+		args = append(args, "suppressed", suppressed)
+	}
+	l.log.Warn("HTTP auth failed", args...)
 }
 
 // reject writes a 401 with the WWW-Authenticate header per RFC 6750.
@@ -541,7 +598,7 @@ func (b *bodyReadDeadline) Close() error { return b.in.Close() }
 // vestigial). The body size cap (maxHTTPBodyBytes) is enforced by the SDK
 // (MaxRequestBodyBytes); the handler is wrapped (innermost) in a total
 // body-read deadline (httpBodyReadTimeout); when token is non-empty it is
-// wrapped in bearer-token auth middleware;
+// wrapped in bearer-token auth middleware (failures logged to log, capped);
 // when CORS is enabled it is wrapped (outermost) in the CORS middleware,
 // so preflights bypass auth and 401s carry CORS headers.
 func buildHTTPHandler(server *mcp.Server, log *slog.Logger, token string, cors corsConfig) http.Handler {
@@ -566,7 +623,7 @@ func buildHTTPHandler(server *mcp.Server, log *slog.Logger, token string, cors c
 		streamable.ServeHTTP(w, r)
 	})
 	if token != "" {
-		h = newBearerAuthHandler(h, token)
+		h = newBearerAuthHandler(h, token, newAuthFailureLogger(log))
 	}
 	if cors.enabled() {
 		h = newCORSHandler(h, log, cors) // outermost: preflight unauthenticated, 401s carry CORS

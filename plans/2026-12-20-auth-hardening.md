@@ -36,3 +36,4 @@ limiting) is not adopted.
 
 ## Progress log
 - A1 done: short token refused on non-loopback, warned on loopback.
+- A2 done: authFailureLogger (1 record/s, suppressed count) wired via buildHTTPHandler.
