@@ -137,10 +137,12 @@ Keep the token in a shell variable only — never in files, URLs, or logs.
 **nono sandbox on the macOS host (no `/workspace/gh-bot`).** The sandbox holds
 no GitHub credentials: `~/.config/gh` is not granted and `~/.ssh` is denied, so
 `gh` and SSH `git push` fail. `!` commands run inside the same sandbox and fail
-the same way. Finish everything local (commits, PR body draft), then hand the
-user the exact commands to run in a terminal outside the sandbox — `git push`,
-`gh pr create`, and for review feedback the `gh api …/comments` / `…/reviews` /
-`gh pr view --comments` calls — and continue from the output they paste back.
+the same way. Reads still work: the repo is public and the network is open, so
+fetch PRs and review feedback unauthenticated with `curl` against
+`https://api.github.com/repos/MKuckert/mcp-commands/…` (`pulls?head=MKuckert:<branch>`,
+`pulls/<N>/comments`, `pulls/<N>/reviews`, `issues/<N>/comments`). For writes
+(`git push`, `gh pr create`, review replies), finish everything local, then
+hand the user the exact commands to run in a terminal outside the sandbox.
 
 ## The Skills
 
