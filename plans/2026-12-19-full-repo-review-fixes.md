@@ -84,3 +84,20 @@ are reviewed statically (no container runtime in the sandbox).
     caused by this branch.
   - The GitHub issues for Data Clumps, X2 and X6 are drafted but could not be
     filed from the sandbox (no `gh` config access); the user files them.
+- 2026-12-20: branch review (Standards / Spec / Security) follow-ups landed:
+  - `docs/reference/logging.md` names `command` as bounded on WARN too.
+  - M12 now tested: shutdown extracted into `shutdownHTTP` with a
+    grace-period test (WARN on expiry, silent when clean).
+  - S4/P6/P7 now tested: `container_test.go` runs `entrypoint.sh` and
+    `healthcheck.sh` against a stub binary (`MCP_COMMANDS_BIN`) and a stub
+    `wget`; the image defaults live once in
+    `container/mcp-commands-defaults.sh`.
+  - Smells: typed `toolCallRecord` outcome fields built once; one discovery
+    skip-warning helper; `flagOrFileWithSource` replaces `sourceLabel`;
+    `unboundedLogValue` → `noLogBound`; CI coverage gate defined once
+    (`COVERAGE_GATE`).
+  - X3 limit documented: stripping `MCP_COMMANDS_API_KEY` is defence in depth;
+    same-UID tools can still read `/proc/<pid>/environ`, the command line and
+    the key file. Isolation needs a separate UID or container.
+  - Not changed: commit `5745ab6` bundles four units; splitting it would
+    rewrite the already-pushed branch.
