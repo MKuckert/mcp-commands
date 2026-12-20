@@ -242,6 +242,11 @@ func identityAttrs(info *mcp.Implementation) []any {
 // for the credential that guards the server, and a script that dumps its
 // environment would otherwise hand it to the client. Matched
 // case-insensitively, as Windows environment names are.
+//
+// Defence in depth only, not isolation: the tool runs as the server's user
+// and can still read the server's initial environment from
+// /proc/<pid>/environ, its command line, and any key file (README,
+// "Argument Translation").
 func toolEnv(environ []string) []string {
 	env := make([]string, 0, len(environ))
 	for _, kv := range environ {

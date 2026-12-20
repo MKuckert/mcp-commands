@@ -118,6 +118,8 @@ Arguments are passed directly to the subprocess via `exec` — no shell is invol
 
 Scripts inherit the server's environment **except `MCP_COMMANDS_API_KEY`**: the bearer token guards the server and is never handed to a tool (or anything it spawns).
 
+This is defence in depth, **not isolation**. Tools run as the server's user, so a tool can still read every secret the server can: on Linux `/proc/<server-pid>/environ` (the environment the server started with, key included), `/proc/<server-pid>/cmdline` (an `--api-key` value, or the `--api-key-file` path), and the key file itself. In the container the server is PID 1, so a tool that reads arbitrary files — e.g. one a prompt-injected model calls on `/proc/1/environ` — returns the token to the client. If tools must not be able to learn the token, run them as a different user (e.g. a wrapper script that drops to another UID) or in a separate container; `hidepid` on `/proc` does not help, as it only hides other users' processes.
+
 ### Output and Trust
 
 The script's stdout and stderr are returned wrapped in `<stdout>`/`<stderr>` tags so the LLM can tell the streams apart. Combined output is capped at **1 MiB**, with a trailing truncation notice when the cap is exceeded.
@@ -461,6 +463,8 @@ docker run -p 8080:8080 -v ./my-scripts:/scripts -e MCP_COMMANDS_API_KEY=... mcp
 With `--config` among the container arguments, the four defaults above (`0.0.0.0`, `8080`, `/work`, `/scripts`) are **not** passed: a flag always beats the file, so they would mask the file's `server.host`, `server.port`, `dir`, and `scripts`. Only the `MCP_COMMANDS_HOST`/`PORT`/`DIR`/`SCRIPTS` variables you actually set become flags. Mount the file and pass it, e.g. `docker run … -v ./mcp.jsonc:/etc/mcp.jsonc mcp-commands --config /etc/mcp.jsonc`.
 
 The image verifies the downloaded release archive against the release's `checksums.txt`. Its `HEALTHCHECK` probes the HTTP listener on `MCP_COMMANDS_HOST`/`MCP_COMMANDS_PORT` (any HTTP response, including a `401`, counts as alive); if the port comes only from a `--config` file, set `MCP_COMMANDS_PORT` to match or override the health check.
+
+Tools in the container run as the same user as the server (PID 1), so any tool able to read files can read `/proc/1/environ` and with it `MCP_COMMANDS_API_KEY` — see [Argument Translation](#argument-translation) above for what that means and how to isolate tools.
 
 The container only sees what you mount — for bridging the host toolchain into a sandbox, run the bare binary on the host over HTTP instead.
 
