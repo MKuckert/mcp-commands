@@ -303,9 +303,27 @@ func (r toolCallRecord) logFailed(ctx context.Context, log *slog.Logger, failure
 	log.Log(ctx, levelTrace, "tool call failed", append(r.attrs(noLogBound), failure...)...)
 }
 
-// executeTool runs the script at scriptPath as a subprocess in the specified
-// working directory. It accepts pre-parsed arguments as a map, converts them to
-// CLI flags, and binds the context to a timeout to prevent hanging tools.
+// toolCall is one invocation of a discovered tool: the pre-parsed arguments,
+// the client's raw arguments JSON (logged verbatim), and the calling client's
+// identity (nil in --call-tool and for stateless legacy-protocol clients).
+type toolCall struct {
+	tool       discoveredTool
+	args       map[string]any
+	rawArgs    string
+	clientInfo *mcp.Implementation
+}
+
+// toolRunSettings are the per-server settings shared by every tool run: the
+// absolute working directory and the global timeout that applies to tools
+// without a per-tool Timeout:.
+type toolRunSettings struct {
+	dirAbs        string
+	globalTimeout time.Duration
+}
+
+// executeTool runs call.tool as a subprocess in run.dirAbs. It accepts pre-parsed arguments as a map, converts them to
+// CLI flags, and binds the context to the tool's effective timeout
+// (resolveToolTimeout) to prevent hanging tools.
 // The output is captured, combined, and returned as an MCP CallToolResult.
 //
 // Logging (N2–N4): every completed call logs one DEBUG record with the tool,
@@ -317,15 +335,16 @@ func (r toolCallRecord) logFailed(ctx context.Context, log *slog.Logger, failure
 // "nonzero-exit" (the script ran and exited non-zero), "canceled" (the
 // request context was canceled — a client abort with --no-timeout — and the
 // process was killed; exitCode is -1), "start-failed" (the script never
-// started: no exec, no output). When clientInfo is non-nil and carries a name
+// started: no exec, no output). When call.clientInfo is non-nil and carries a name
 // or version (the SDK's req.ClientInfo()), the records additionally carry
 // bounded clientName/clientVersion fields.
-func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string, args map[string]any, rawArgs string, clientInfo *mcp.Implementation, timeout time.Duration, dir string) (*mcp.CallToolResult, error) {
-	cliArgs, err := argumentsToCLIArgs(args)
+func executeTool(ctx context.Context, log *slog.Logger, call toolCall, run toolRunSettings) (*mcp.CallToolResult, error) {
+	cliArgs, err := argumentsToCLIArgs(call.args)
 	if err != nil {
 		return textResult(err.Error(), true), nil
 	}
 
+	timeout := resolveToolTimeout(call.tool, run.globalTimeout)
 	execCtx := ctx
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -336,8 +355,8 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	// cancellation/abort still kills the script, so "no timeout" means
 	// "no deadline", never "uninterruptible".
 
-	cmd := exec.CommandContext(execCtx, scriptPath, cliArgs...)
-	cmd.Dir = dir
+	cmd := exec.CommandContext(execCtx, call.tool.Path, cliArgs...)
+	cmd.Dir = run.dirAbs
 	// cmd.Environ, not os.Environ: with Env left nil exec would set PWD to
 	// Dir itself, and an explicit Env must carry that update too, or tools
 	// that read $PWD see the server's startup directory.
@@ -365,12 +384,12 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 	// client-controlled command and params are bounded per record level —
 	// see toolCallRecord. The outcome fields are filled in once known.
 	record := toolCallRecord{
-		tool:     name,
-		path:     scriptPath,
+		tool:     call.tool.Name,
+		path:     call.tool.Path,
 		command:  formatCommand(cmd.Args),
-		params:   rawArgs,
+		params:   call.rawArgs,
 		exitCode: -1,
-		identity: identityAttrs(clientInfo),
+		identity: identityAttrs(call.clientInfo),
 	}
 	started := time.Now()
 	if err := cmd.Start(); err != nil {

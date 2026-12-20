@@ -40,7 +40,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 		env.log.Error(err.Error())
 		return 1
 	}
-	code, err := runCallTool(env, scriptsAbs, dirAbs, diag.timeout, diag.callTool, diag.params)
+	code, err := runCallTool(env, scriptsAbs, toolRunSettings{dirAbs: dirAbs, globalTimeout: diag.timeout}, diag.callTool, diag.params)
 	if err != nil {
 		env.log.Error(err.Error())
 	}
@@ -60,7 +60,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 // error record, and the script never starts. A non-object --params is rejected by
 // parseToolArguments, which maps an explicitly empty value and JSON null to
 // {} (same leniency as the MCP handler).
-func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Duration, name, paramsRaw string) (int, error) {
+func runCallTool(env liveEnv, scriptsAbs string, run toolRunSettings, name, paramsRaw string) (int, error) {
 	tools, err := discoverTools(scriptsAbs, env.log)
 	if err != nil {
 		return 1, fmt.Errorf("failed to discover tools: %w", err)
@@ -102,7 +102,7 @@ func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Dura
 		return 1, fmt.Errorf("invalid --params %q: %w", paramsRaw, err)
 	}
 
-	result, err := executeTool(context.Background(), env.log, name, tool.Path, args, paramsRaw, nil, resolveToolTimeout(tool, globalTimeout), dirAbs)
+	result, err := executeTool(context.Background(), env.log, toolCall{tool: tool, args: args, rawArgs: paramsRaw}, run)
 	if err != nil {
 		return 1, fmt.Errorf("failed to run tool %q: %w", name, err)
 	}

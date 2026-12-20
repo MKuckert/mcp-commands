@@ -236,7 +236,7 @@ func TestRunCallTool(t *testing.T) {
 	run := func(name, params string, global time.Duration) (code int, err error, stdout string) {
 		os.Remove(marker)
 		var buf, logBuf bytes.Buffer
-		code, err = runCallTool(liveEnvFor(t, &buf, &logBuf), scriptsDir, tmpDir, global, name, params)
+		code, err = runCallTool(liveEnvFor(t, &buf, &logBuf), scriptsDir, toolRunSettings{dirAbs: tmpDir, globalTimeout: global}, name, params)
 		stdout = buf.String()
 		return code, err, stdout
 	}
@@ -390,7 +390,7 @@ func TestDiagnosticInputContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_ = os.Remove(marker)
 			var stdout, stderr bytes.Buffer
-			code, err := runCallTool(liveEnvFor(t, &stdout, &stderr), dir, dir, defaultToolTimeout, tc.tool, tc.raw)
+			code, err := runCallTool(liveEnvFor(t, &stdout, &stderr), dir, toolRunSettings{dirAbs: dir, globalTimeout: defaultToolTimeout}, tc.tool, tc.raw)
 			if err != nil {
 				t.Fatal(err)
 			}
