@@ -33,6 +33,15 @@ type paramSpec struct {
 	Description string
 }
 
+// toolDescriptor is a tool's metadata as declared in its frontmatter: the
+// Description: line, the valid Param: annotations, and the per-tool
+// Timeout: (nil when undeclared or invalid, &0 for NONE/0).
+type toolDescriptor struct {
+	Description string
+	Params      []paramSpec
+	Timeout     *time.Duration
+}
+
 type discoveredTool struct {
 	Name        string
 	Path        string
@@ -84,7 +93,7 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 			continue
 		}
 
-		description, params, timeout, err := extractFrontmatter(resolvedPath, log)
+		descriptor, err := extractFrontmatter(resolvedPath, log)
 		if err != nil {
 			// Registering it with an empty description and no params would
 			// advertise placeholder metadata for a script that is likely
@@ -105,9 +114,9 @@ func discoverTools(scriptsDir string, log *slog.Logger) ([]discoveredTool, error
 		tools = append(tools, discoveredTool{
 			Name:        name,
 			Path:        resolvedPath,
-			Description: description,
-			Params:      params,
-			Timeout:     timeout,
+			Description: descriptor.Description,
+			Params:      descriptor.Params,
+			Timeout:     descriptor.Timeout,
 		})
 	}
 
@@ -150,7 +159,7 @@ func isWindowsExecutable(name string) bool {
 }
 
 // extractFrontmatter reads the first scanHeaderLines lines of a file in a
-// single pass and collects the tool's frontmatter: the first Description:
+// single pass and collects the tool's toolDescriptor: the first Description:
 // line (first occurrence wins; populates the MCP tool description), all
 // Param: annotations (invalid ones log a warning record and are skipped),
 // and the first Timeout: value. First-occurrence wins: `timeoutSeen` is set
@@ -160,14 +169,14 @@ func isWindowsExecutable(name string) bool {
 // an error (the caller skips the tool). A line exceeding the scanner buffer
 // aborts the scan early and logs a warning record; the metadata read so far
 // is returned.
-func extractFrontmatter(filePath string, log *slog.Logger) (description string, params []paramSpec, timeout *time.Duration, err error) {
+func extractFrontmatter(filePath string, log *slog.Logger) (toolDescriptor, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", nil, nil, err
+		return toolDescriptor{}, err
 	}
 	defer file.Close()
 
-	params = []paramSpec{}
+	descriptor := toolDescriptor{Params: []paramSpec{}}
 	descriptionSeen := false
 	timeoutSeen := false
 	scanner := bufio.NewScanner(file)
@@ -182,7 +191,7 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 
 		if _, after, found := strings.Cut(line, scanDescriptionPrefix); found {
 			if !descriptionSeen {
-				description = strings.TrimSpace(after)
+				descriptor.Description = strings.TrimSpace(after)
 			}
 			descriptionSeen = true
 			continue
@@ -195,7 +204,7 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 					// interrupting the scan, so later Param: lines are still collected.
 					log.Warn("ignoring invalid Timeout", "file", filePath, "error", err)
 				} else {
-					timeout = &duration
+					descriptor.Timeout = &duration
 				}
 			}
 			timeoutSeen = true
@@ -205,7 +214,7 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 		if _, after, found := strings.Cut(line, scanParamPrefix); found {
 			// Invalid annotations log their own warning.
 			if param, err := parseParamAnnotation(strings.TrimSpace(after), filePath, line, log); err == nil {
-				params = append(params, param)
+				descriptor.Params = append(descriptor.Params, param)
 			}
 		}
 	}
@@ -217,7 +226,7 @@ func extractFrontmatter(filePath string, log *slog.Logger) (description string, 
 		log.Warn("frontmatter is incomplete; using the metadata read so far", "file", filePath, "error", err)
 	}
 
-	return description, params, timeout, nil
+	return descriptor, nil
 }
 
 // warnParam logs the single warning shape shared by every rejected

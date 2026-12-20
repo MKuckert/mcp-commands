@@ -1,7 +1,7 @@
 # PLAN — Resolve Data Clumps (#45)
 
 **Branch:** `claude/admiring-bell-pw1iip` (from `main` @ `59e98e8`)
-Status: in progress
+Status: ready for review
 
 Source: issue #45 (follow-up to the full-repository review). This is a pure
 refactoring: no behaviour changes, and the existing tests must pass with
@@ -36,3 +36,5 @@ before any code changed.
 - D1 done: executeTool takes toolCall + toolRunSettings.
 - D2 done: toolSetConfig embedded in serverConfig/diagnosticConfig; runListTools takes it.
 - D3 done: setting needs two type parameters (CSV flag vs array file for allowed-origins).
+- D4 done: extractFrontmatter returns toolDescriptor (helper mustExtractFrontmatter too).
+- Note: watch tests (TestWatchToolsSkipsIdenticalRescan, TestRunWatchSetupFailure) are intermittently flaky on main as well; unrelated to this refactor.
