@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"os/exec"
 	"reflect"
 	"sort"
@@ -339,7 +338,10 @@ func executeTool(ctx context.Context, log *slog.Logger, name, scriptPath string,
 
 	cmd := exec.CommandContext(execCtx, scriptPath, cliArgs...)
 	cmd.Dir = dir
-	cmd.Env = toolEnv(os.Environ())
+	// cmd.Environ, not os.Environ: with Env left nil exec would set PWD to
+	// Dir itself, and an explicit Env must carry that update too, or tools
+	// that read $PWD see the server's startup directory.
+	cmd.Env = toolEnv(cmd.Environ())
 	armToolProcess(cmd)
 	// Backstop: a grandchild that detaches the process group (setsid) and
 	// keeps an output pipe open would otherwise block Wait forever; after the

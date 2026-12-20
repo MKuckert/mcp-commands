@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -542,6 +543,31 @@ func TestExecuteToolHidesAPIKey(t *testing.T) {
 	}
 	if !strings.Contains(out, "MCP_COMMANDS_TEST_PASSTHROUGH=visible") {
 		t.Errorf("other environment variables must pass through:\n%s", out)
+	}
+}
+
+// TestExecuteToolSetsPWD pins that hiding the API key keeps exec's PWD
+// update: a tool run in dir sees PWD=dir, not the server's startup
+// directory (a non-nil cmd.Env disables exec's implicit PWD handling).
+// The tool is Python, not sh: a POSIX shell repairs a stale PWD itself and
+// would hide the bug.
+func TestExecuteToolSetsPWD(t *testing.T) {
+	t.Parallel()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not on PATH")
+	}
+	workDir := t.TempDir()
+	script := filepath.Join(t.TempDir(), "pwd.py")
+	writeScript(t, script, "#!"+python+"\nimport os\nprint('PWD=' + os.environ.get('PWD', ''))\n")
+
+	result, err := executeTool(context.Background(), testDiscardLogger, "pwd", script, nil, "{}", nil, 5*time.Second, workDir)
+	if err != nil {
+		t.Fatalf("executeTool: %v", err)
+	}
+	out := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(out, "PWD="+workDir+"\n") {
+		t.Errorf("tool output = %q, want PWD=%s", out, workDir)
 	}
 }
 
