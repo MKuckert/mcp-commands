@@ -161,7 +161,7 @@ func TestExecuteToolRejectsInvalidArgumentKeys(t *testing.T) {
 	scriptPath := filepath.Join(scriptDir, "noop.sh")
 	writeScript(t, scriptPath, "#!/bin/bash\necho noop\n")
 
-	result, err := executeTool(context.Background(), testDiscardLogger, "tool", scriptPath, map[string]any{"1flag": "value"}, "", nil, 5*time.Second, scriptDir)
+	result, err := executeTool(context.Background(), testDiscardLogger, toolCall{tool: discoveredTool{Name: "tool", Path: scriptPath}, args: map[string]any{"1flag": "value"}}, toolRunSettings{dirAbs: scriptDir, globalTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("executeTool returned unexpected error: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestExecuteToolWithWorkingDirectory(t *testing.T) {
 
 	// Execute the script with the working directory set
 	ctx := context.Background()
-	result, err := executeTool(ctx, testDiscardLogger, "tool", scriptPath, map[string]any{}, "", nil, 5*time.Second, workDir)
+	result, err := executeTool(ctx, testDiscardLogger, toolCall{tool: discoveredTool{Name: "tool", Path: scriptPath}, args: map[string]any{}}, toolRunSettings{dirAbs: workDir, globalTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("executeTool failed: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestExecuteToolOutcomeParamsCaps(t *testing.T) {
 		var logBuf bytes.Buffer
 		log := slog.New(newLogHandler(&logBuf, levelTrace))
 		path := filepath.Join(tmpDir, script)
-		_, _ = executeTool(context.Background(), log, script, path, map[string]any{}, rawArgs, nil, 5*time.Second, tmpDir)
+		_, _ = executeTool(context.Background(), log, toolCall{tool: discoveredTool{Name: script, Path: path}, args: map[string]any{}, rawArgs: rawArgs}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 		return strings.Split(logBuf.String(), "\n")
 	}
 
@@ -473,7 +473,7 @@ func TestExecuteToolOutcomeCommandCaps(t *testing.T) {
 		t.Helper()
 		var logBuf bytes.Buffer
 		log := slog.New(newLogHandler(&logBuf, levelTrace))
-		_, _ = executeTool(context.Background(), log, "t", path, args, `{}`, nil, 5*time.Second, tmpDir)
+		_, _ = executeTool(context.Background(), log, toolCall{tool: discoveredTool{Name: "t", Path: path}, args: args, rawArgs: `{}`}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 		return logBuf.String()
 	}
 	line := func(t *testing.T, logs, prefix string) string {
@@ -533,7 +533,7 @@ func TestExecuteToolHidesAPIKey(t *testing.T) {
 	script := filepath.Join(tmpDir, "env.sh")
 	writeScript(t, script, "#!/bin/sh\nenv\n")
 
-	result, err := executeTool(context.Background(), testDiscardLogger, "env", script, nil, "{}", nil, 5*time.Second, tmpDir)
+	result, err := executeTool(context.Background(), testDiscardLogger, toolCall{tool: discoveredTool{Name: "env", Path: script}, rawArgs: "{}"}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("executeTool: %v", err)
 	}
@@ -561,7 +561,7 @@ func TestExecuteToolSetsPWD(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "pwd.py")
 	writeScript(t, script, "#!"+python+"\nimport os\nprint('PWD=' + os.environ.get('PWD', ''))\n")
 
-	result, err := executeTool(context.Background(), testDiscardLogger, "pwd", script, nil, "{}", nil, 5*time.Second, workDir)
+	result, err := executeTool(context.Background(), testDiscardLogger, toolCall{tool: discoveredTool{Name: "pwd", Path: script}, rawArgs: "{}"}, toolRunSettings{dirAbs: workDir, globalTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("executeTool: %v", err)
 	}
@@ -659,7 +659,7 @@ func TestExecuteToolHugeStdout(t *testing.T) {
 		t.Fatalf("failed to create script: %v", err)
 	}
 
-	result, err := executeTool(context.Background(), testDiscardLogger, "tool", scriptPath, map[string]any{}, "", nil, 30*time.Second, tmpDir)
+	result, err := executeTool(context.Background(), testDiscardLogger, toolCall{tool: discoveredTool{Name: "tool", Path: scriptPath}, args: map[string]any{}}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("executeTool returned unexpected error: %v", err)
 	}
@@ -828,7 +828,7 @@ func TestExecuteToolOutcomeLogging(t *testing.T) {
 			}
 
 			path := filepath.Join(tmpDir, tc.script)
-			_, _ = executeTool(ctx, log, tc.script, path, map[string]any{}, rawArgs, tc.clientInfo, tc.timeout, tmpDir)
+			_, _ = executeTool(ctx, log, toolCall{tool: discoveredTool{Name: tc.script, Path: path}, args: map[string]any{}, rawArgs: rawArgs, clientInfo: tc.clientInfo}, toolRunSettings{dirAbs: tmpDir, globalTimeout: tc.timeout})
 			out := logBuf.String()
 
 			// One record per outcome class at the correct level; its own
@@ -898,7 +898,7 @@ func TestExecuteToolNoTraceAtDebugLevel(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	log := slog.New(newLogHandler(&logBuf, slog.LevelDebug))
-	_, _ = executeTool(context.Background(), log, "ok.sh", filepath.Join(tmpDir, "ok.sh"), map[string]any{}, "", nil, 5*time.Second, tmpDir)
+	_, _ = executeTool(context.Background(), log, toolCall{tool: discoveredTool{Name: "ok.sh", Path: filepath.Join(tmpDir, "ok.sh")}, args: map[string]any{}}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 	out := logBuf.String()
 
 	if !strings.Contains(out, "DEBUG@") || !strings.Contains(out, "tool call completed") {
@@ -919,7 +919,7 @@ func TestExecuteToolWarnAtWarnLevel(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	log := slog.New(newLogHandler(&logBuf, slog.LevelWarn))
-	_, _ = executeTool(context.Background(), log, "fail.sh", filepath.Join(tmpDir, "fail.sh"), map[string]any{}, `{"a":1}`, nil, 5*time.Second, tmpDir)
+	_, _ = executeTool(context.Background(), log, toolCall{tool: discoveredTool{Name: "fail.sh", Path: filepath.Join(tmpDir, "fail.sh")}, args: map[string]any{}, rawArgs: `{"a":1}`}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 	out := logBuf.String()
 
 	if !strings.Contains(out, "WARN@") || !strings.Contains(out, "tool call failed") || !strings.Contains(out, `reason=nonzero-exit`) {
@@ -940,7 +940,7 @@ func TestExecuteToolOutputStaysOneLine(t *testing.T) {
 
 	var logBuf bytes.Buffer
 	log := slog.New(newLogHandler(&logBuf, levelTrace))
-	_, _ = executeTool(context.Background(), log, "multi.sh", filepath.Join(tmpDir, "multi.sh"), map[string]any{}, "", nil, 5*time.Second, tmpDir)
+	_, _ = executeTool(context.Background(), log, toolCall{tool: discoveredTool{Name: "multi.sh", Path: filepath.Join(tmpDir, "multi.sh")}, args: map[string]any{}}, toolRunSettings{dirAbs: tmpDir, globalTimeout: 5 * time.Second})
 
 	lines := strings.Split(logBuf.String(), "\n")
 	carriers := 0

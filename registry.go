@@ -26,22 +26,20 @@ const (
 // within the MCP server. It ensures thread-safe updates via a mutex, allowing
 // tools to be swapped out at runtime when changes are detected in the scripts directory.
 type toolRegistry struct {
-	server        *mcp.Server
-	dirAbs        string
-	globalTimeout time.Duration // applied to tools without a per-tool Timeout:
-	slot          *execSlot     // bounds concurrent tool executions
-	log           *slog.Logger
-	mu            sync.Mutex
-	current       []discoveredTool // last registered set (for the change-diff in replaceIfChanged)
+	server  *mcp.Server
+	run     toolRunSettings
+	slot    *execSlot // bounds concurrent tool executions
+	log     *slog.Logger
+	mu      sync.Mutex
+	current []discoveredTool // last registered set (for the change-diff in replaceIfChanged)
 }
 
 func newToolRegistry(server *mcp.Server, dir string, globalTimeout time.Duration, maxConcurrent int, log *slog.Logger) *toolRegistry {
 	return &toolRegistry{
-		server:        server,
-		dirAbs:        dir,
-		globalTimeout: globalTimeout,
-		slot:          newExecSlot(maxConcurrent),
-		log:           log,
+		server: server,
+		run:    toolRunSettings{dirAbs: dir, globalTimeout: globalTimeout},
+		slot:   newExecSlot(maxConcurrent),
+		log:    log,
 	}
 }
 
@@ -153,7 +151,7 @@ const maxValidationErrorBytes = 4096
 // a removal gap); the caller must hold r.mu.
 func (r *toolRegistry) addToolLocked(tool discoveredTool) {
 	// A per-tool Timeout: always wins over the global, even --no-timeout.
-	toolTimeout := resolveToolTimeout(tool, r.globalTimeout)
+	toolTimeout := resolveToolTimeout(tool, r.run.globalTimeout)
 
 	description := registeredDescription(tool.Description, toolTimeout)
 
@@ -190,7 +188,8 @@ func (r *toolRegistry) addToolLocked(tool discoveredTool) {
 		// received on the wire (json.RawMessage) — logged verbatim.
 		// req.ClientInfo() is the SDK's per-request client identity (nil for
 		// stateless legacy-protocol clients — see the plan's review log).
-		return executeTool(ctx, r.log, tool.Name, tool.Path, parsedArgs, string(req.Params.Arguments), req.ClientInfo(), toolTimeout, r.dirAbs)
+		call := toolCall{tool: tool, args: parsedArgs, rawArgs: string(req.Params.Arguments), clientInfo: req.ClientInfo()}
+		return executeTool(ctx, r.log, call, r.run)
 	})
 
 	r.server.AddTool(&mcp.Tool{

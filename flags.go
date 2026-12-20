@@ -20,19 +20,27 @@ const (
 	modeCallTool
 )
 
+// toolSetConfig carries the tool-set options shared by the server and the
+// diagnostic modes: where the tools run, where they are discovered, whether
+// the scripts directory is watched, and the global timeout. parseCLI
+// resolves it once; serverConfig and diagnosticConfig embed it.
+type toolSetConfig struct {
+	dir        string
+	scriptsDir string
+	watch      bool
+	timeout    time.Duration // 0 = no global timeout (--no-timeout)
+}
+
 // serverConfig carries every server-mode option: the fully resolved (fail-
 // fast, in parseCLI) result of the server flags. run consumes it as a whole.
 type serverConfig struct {
-	dir            string
-	scriptsDir     string
-	watch          bool
+	toolSetConfig
 	host           string
 	port           int
 	apiKey         resolvedAPIKey // HTTP mode only; zero value = unauthenticated
 	tlsCert        string         // HTTP mode only; non-empty switches to ListenAndServeTLS
 	tlsKey         string
 	cors           corsConfig
-	timeout        time.Duration // 0 = no global timeout (--no-timeout)
 	insecureNoAuth bool
 	maxConcurrent  int // 0 = default
 }
@@ -40,14 +48,11 @@ type serverConfig struct {
 // diagnosticConfig carries every diagnostic-mode option (--list-tools / --call-
 // tool). runDiagnostic consumes it as a whole.
 type diagnosticConfig struct {
-	dir          string
-	scriptsDir   string
+	toolSetConfig
 	listTools    bool
-	watch        bool
 	callTool     string
 	callToolSet  bool // --call-tool present (active even when its value is "")
 	params       string
-	timeout      time.Duration
 	ignoredFlags []string
 }
 
@@ -166,21 +171,15 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	cfg := cliConfig{
 		server: serverConfig{
-			dir:            *dirFlag,
-			scriptsDir:     *scriptsFlag,
-			watch:          *watchFlag,
 			host:           *hostFlag,
 			port:           *portFlag,
 			insecureNoAuth: *insecureNoAuthFlag,
 			maxConcurrent:  *maxConcurrentFlag,
 		},
 		diagnostic: diagnosticConfig{
-			dir:        *dirFlag,
-			scriptsDir: *scriptsFlag,
-			listTools:  *listToolsFlag,
-			watch:      *watchFlag,
-			callTool:   *callToolFlag,
-			params:     *paramsFlag,
+			listTools: *listToolsFlag,
+			callTool:  *callToolFlag,
+			params:    *paramsFlag,
 		},
 	}
 
@@ -204,13 +203,14 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// dir/scripts precedence: flag > config file; an explicitly empty flag
 	// value is not a usable directory, so it falls through to the file.
-	dirValue := flagOrFile(*dirFlag, *dirFlag != "", file.Dir)
-	scriptsValue := flagOrFile(*scriptsFlag, *scriptsFlag != "", file.Scripts)
-	if dirValue == "" || scriptsValue == "" {
+	// The tool-set options are resolved once into tools and assigned to
+	// both the server and the diagnostic config at the end of this block.
+	var tools toolSetConfig
+	tools.dir = flagOrFile(*dirFlag, *dirFlag != "", file.Dir)
+	tools.scriptsDir = flagOrFile(*scriptsFlag, *scriptsFlag != "", file.Scripts)
+	if tools.dir == "" || tools.scriptsDir == "" {
 		return cliConfig{}, errMissingRequiredFlags
 	}
-	cfg.server.dir, cfg.diagnostic.dir = dirValue, dirValue
-	cfg.server.scriptsDir, cfg.diagnostic.scriptsDir = scriptsValue, scriptsValue
 
 	// Resolved and validated here (all modes, fail-fast); run only consumes it.
 	allowAllSet := false
@@ -237,8 +237,7 @@ func parseCLI(args []string) (cliConfig, error) {
 
 	// watch precedence: flag (visit-tracked, so --watch=false counts as
 	// explicitly set) > config file > default false.
-	watchValue := flagOrFile(*watchFlag, visited["watch"], file.Watch)
-	cfg.server.watch, cfg.diagnostic.watch = watchValue, watchValue
+	tools.watch = flagOrFile(*watchFlag, visited["watch"], file.Watch)
 
 	// The mode is resolved first: server-only validation (CORS, max
 	// concurrent) must not block a diagnostic invocation whose server
@@ -271,12 +270,11 @@ func parseCLI(args []string) (cliConfig, error) {
 		return cliConfig{}, err
 	}
 	cfg.logLevel = logLevel
-	timeout, err := resolveTimeout(*timeoutFlag, timeoutSet, *noTimeoutFlag, file.Timeout)
+	tools.timeout, err = resolveTimeout(*timeoutFlag, timeoutSet, *noTimeoutFlag, file.Timeout)
 	if err != nil {
 		return cliConfig{}, err
 	}
-	cfg.server.timeout = timeout
-	cfg.diagnostic.timeout = timeout
+	cfg.server.toolSetConfig, cfg.diagnostic.toolSetConfig = tools, tools
 
 	if cfg.mode != modeServer {
 		// The server-mode flags are always ignored in diagnostic modes
@@ -330,7 +328,11 @@ func parseCLI(args []string) (cliConfig, error) {
 	disableLHP := flagOrFile(*disableLocalhostProtectionFlag, visited["disable-localhost-protection"], fileServer.DisableLocalhostProtection)
 
 	var corsErr error
-	cfg.server.cors, corsErr = resolveCORS(*allowedOriginsFlag, allowedOriginsSet, fileServer.AllowedOrigins, *allowAllOriginsFlag, allowAllSet, fileServer.AllowAllOrigins, disableLHP)
+	cfg.server.cors, corsErr = resolveCORS(corsSources{
+		allowedOrigins:             setting[string, []string]{flag: *allowedOriginsFlag, set: allowedOriginsSet, file: fileServer.AllowedOrigins},
+		allowAll:                   setting[bool, bool]{flag: *allowAllOriginsFlag, set: allowAllSet, file: fileServer.AllowAllOrigins},
+		disableLocalhostProtection: disableLHP,
+	})
 	if corsErr != nil {
 		return cliConfig{}, corsErr
 	}
@@ -364,6 +366,17 @@ func parseCLI(args []string) (cliConfig, error) {
 		}
 	}
 	return cfg, err
+}
+
+// setting carries one config key from its command-line and config-file
+// sources: the flag value, whether the flag counts as given, and the config
+// file value (nil = key absent). The two types differ where the forms do
+// (e.g. a CSV flag vs a JSON array in the file). The precedence between the
+// sources, and any env-var tier, stays with the key's resolver.
+type setting[F, C any] struct {
+	flag F
+	set  bool
+	file *C
 }
 
 // flagOrFile applies the flag > config file precedence for one setting: the

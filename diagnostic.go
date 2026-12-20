@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -27,7 +26,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 		env.log.Warn("ignoring server-mode flags in diagnostic mode", "flags", strings.Join(diag.ignoredFlags, ", "))
 	}
 	if diag.listTools {
-		return runListTools(env, diag.dir, diag.scriptsDir, diag.watch, diag.timeout)
+		return runListTools(env, diag.toolSetConfig)
 	}
 	if diag.callTool == "" {
 		// Only reachable when --call-tool= was explicitly passed (an
@@ -40,7 +39,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 		env.log.Error(err.Error())
 		return 1
 	}
-	code, err := runCallTool(env, scriptsAbs, dirAbs, diag.timeout, diag.callTool, diag.params)
+	code, err := runCallTool(env, scriptsAbs, toolRunSettings{dirAbs: dirAbs, globalTimeout: diag.timeout}, diag.callTool, diag.params)
 	if err != nil {
 		env.log.Error(err.Error())
 	}
@@ -60,7 +59,7 @@ func runDiagnostic(env liveEnv, diag diagnosticConfig) int {
 // error record, and the script never starts. A non-object --params is rejected by
 // parseToolArguments, which maps an explicitly empty value and JSON null to
 // {} (same leniency as the MCP handler).
-func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Duration, name, paramsRaw string) (int, error) {
+func runCallTool(env liveEnv, scriptsAbs string, run toolRunSettings, name, paramsRaw string) (int, error) {
 	tools, err := discoverTools(scriptsAbs, env.log)
 	if err != nil {
 		return 1, fmt.Errorf("failed to discover tools: %w", err)
@@ -102,7 +101,7 @@ func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Dura
 		return 1, fmt.Errorf("invalid --params %q: %w", paramsRaw, err)
 	}
 
-	result, err := executeTool(context.Background(), env.log, name, tool.Path, args, paramsRaw, nil, resolveToolTimeout(tool, globalTimeout), dirAbs)
+	result, err := executeTool(context.Background(), env.log, toolCall{tool: tool, args: args, rawArgs: paramsRaw}, run)
 	if err != nil {
 		return 1, fmt.Errorf("failed to run tool %q: %w", name, err)
 	}
@@ -135,8 +134,8 @@ func runCallTool(env liveEnv, scriptsAbs, dirAbs string, globalTimeout time.Dura
 // termination (not signal cancellation) is an operational failure: an error
 // record, exit 1. Path resolution errors are a startup failure (an error
 // record, exit 1).
-func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.Duration) int {
-	_, scriptsAbs, err := resolveToolPaths(dir, scriptsDir)
+func runListTools(env liveEnv, toolSet toolSetConfig) int {
+	_, scriptsAbs, err := resolveToolPaths(toolSet.dir, toolSet.scriptsDir)
 	if err != nil {
 		env.log.Error(err.Error())
 		return 1
@@ -146,7 +145,7 @@ func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.
 		if len(tools) == 0 {
 			env.log.Warn("No executable scripts found", "scriptsDir", scriptsAbs)
 		}
-		fmt.Fprint(env.stdout, renderToolList(tools, timeout, env.resolveWrapWidth(env.stdout)))
+		fmt.Fprint(env.stdout, renderToolList(tools, toolSet.timeout, env.resolveWrapWidth(env.stdout)))
 	}
 
 	tools, err := discoverTools(scriptsAbs, env.log)
@@ -156,7 +155,7 @@ func runListTools(env liveEnv, dir, scriptsDir string, watch bool, timeout time.
 	}
 	printList(tools)
 
-	if !watch {
+	if !toolSet.watch {
 		return 0
 	}
 
