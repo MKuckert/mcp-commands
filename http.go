@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -137,6 +138,11 @@ func readAPIKeyFile(path, label, emptyHint string) (resolvedAPIKey, error) {
 	return resolvedAPIKey{Token: token, Source: apiKeySourceFile}, nil
 }
 
+// minAPIKeyBytes is the shortest accepted bearer token: 16 bytes, i.e. 128
+// bits for a random token. The server does not rate-limit guesses (that is
+// the reverse proxy's job), so the token's own entropy is the defence.
+const minAPIKeyBytes = 16
+
 // isLoopbackHost reports whether host binds only to the local machine: the
 // 127.0.0.0/8 range, ::1, and the name "localhost". Anything else —
 // including unparseable values and non-IP hostnames — is treated as
@@ -168,6 +174,8 @@ func isLoopbackHost(host string) bool {
 //     the echoed origin let any web page invoke tools and read their output
 //   - authenticated non-loopback bind without TLS: a reusable bearer
 //     credential and every body transit in cleartext
+//   - a token shorter than minAPIKeyBytes on a loopback bind (on a
+//     non-loopback bind it is an error: the token is guessable online)
 //
 // Warnings are advisory only by design: every posture it names is an
 // explicit operator choice, so the server starts and tells the operator
@@ -178,6 +186,12 @@ func checkHTTPSecurityPolicy(host, apiKey string, cors corsConfig, tlsEnabled, a
 			return nil, fmt.Errorf("refusing to start unauthenticated HTTP server on non-loopback host %q: set --api-key, %s, or server.api-key in the config file, or pass --insecure-no-auth explicitly to accept the risk", host, apiKeyEnvVar)
 		}
 		warnings = append(warnings, fmt.Sprintf("UNAUTHENTICATED HTTP server bound to %q — anyone who can reach it can execute scripts as the server user (authorized via --insecure-no-auth)", host))
+	}
+	if apiKey != "" && len(apiKey) < minAPIKeyBytes {
+		if !isLoopbackHost(host) {
+			return nil, fmt.Errorf("refusing to start HTTP server on non-loopback host %q with a %d-byte API token: use at least %d bytes (e.g. the output of `openssl rand -hex 32`)", host, len(apiKey), minAPIKeyBytes)
+		}
+		warnings = append(warnings, fmt.Sprintf("API token is only %d bytes — use at least %d (e.g. the output of `openssl rand -hex 32`); a short token is refused on a non-loopback host", len(apiKey), minAPIKeyBytes))
 	}
 	if cors.allowAll && apiKey == "" {
 		warnings = append(warnings, "--allow-all-origins with no bearer token (set --api-key, "+apiKeyEnvVar+", or server.api-key in the config file) — any web page opened in a browser can invoke tools against this server and read their output")
@@ -401,20 +415,76 @@ func resolveCORS(src corsSources) (corsConfig, error) {
 
 // newBearerAuthHandler wraps next, requiring an
 // "Authorization: Bearer <token>" header that matches token.
-// Mismatches get 401 with a WWW-Authenticate: Bearer header.
-func newBearerAuthHandler(next http.Handler, token string) http.Handler {
+// Mismatches get 401 with a WWW-Authenticate: Bearer header and are
+// reported to failures.
+func newBearerAuthHandler(next http.Handler, token string, failures *authFailureLogger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, got, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		header := r.Header.Get("Authorization")
+		scheme, got, ok := strings.Cut(header, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || got == "" {
+			reason := "malformed"
+			if header == "" {
+				reason = "missing"
+			}
+			failures.record(r, reason)
 			reject(w)
 			return
 		}
 		if subtle.ConstantTimeCompare([]byte(got), []byte(token)) != 1 {
+			failures.record(r, "mismatch")
 			reject(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+const (
+	// authFailureLogInterval caps failed-auth records to one per interval:
+	// WARN is on at the default level, so a guessing flood must not become
+	// a log flood. Failures in between are counted, not dropped silently.
+	authFailureLogInterval = time.Second
+	// maxUserAgentLogBytes bounds the client-controlled User-Agent field.
+	maxUserAgentLogBytes = 128
+)
+
+// authFailureLogger reports rejected bearer-auth requests at WARN, at most
+// once per interval. Failures inside the interval increment a counter that
+// the next emitted record carries as suppressed=<n>. The presented token is
+// never logged.
+type authFailureLogger struct {
+	log      *slog.Logger
+	interval time.Duration
+	now      func() time.Time
+
+	mu         sync.Mutex
+	last       time.Time
+	suppressed int
+}
+
+func newAuthFailureLogger(log *slog.Logger) *authFailureLogger {
+	return &authFailureLogger{log: log, interval: authFailureLogInterval, now: time.Now}
+}
+
+// record logs one failed attempt, or counts it when the previous record is
+// younger than the interval. reason is missing, malformed or mismatch.
+func (l *authFailureLogger) record(r *http.Request, reason string) {
+	l.mu.Lock()
+	now := l.now()
+	if !l.last.IsZero() && now.Sub(l.last) < l.interval {
+		l.suppressed++
+		l.mu.Unlock()
+		return
+	}
+	suppressed := l.suppressed
+	l.last, l.suppressed = now, 0
+	l.mu.Unlock()
+
+	args := []any{"remoteAddr", r.RemoteAddr, "reason", reason, "userAgent", boundLogValue(r.UserAgent(), maxUserAgentLogBytes)}
+	if suppressed > 0 {
+		args = append(args, "suppressed", suppressed)
+	}
+	l.log.Warn("HTTP auth failed", args...)
 }
 
 // reject writes a 401 with the WWW-Authenticate header per RFC 6750.
@@ -528,7 +598,7 @@ func (b *bodyReadDeadline) Close() error { return b.in.Close() }
 // vestigial). The body size cap (maxHTTPBodyBytes) is enforced by the SDK
 // (MaxRequestBodyBytes); the handler is wrapped (innermost) in a total
 // body-read deadline (httpBodyReadTimeout); when token is non-empty it is
-// wrapped in bearer-token auth middleware;
+// wrapped in bearer-token auth middleware (failures logged to log, capped);
 // when CORS is enabled it is wrapped (outermost) in the CORS middleware,
 // so preflights bypass auth and 401s carry CORS headers.
 func buildHTTPHandler(server *mcp.Server, log *slog.Logger, token string, cors corsConfig) http.Handler {
@@ -553,7 +623,7 @@ func buildHTTPHandler(server *mcp.Server, log *slog.Logger, token string, cors c
 		streamable.ServeHTTP(w, r)
 	})
 	if token != "" {
-		h = newBearerAuthHandler(h, token)
+		h = newBearerAuthHandler(h, token, newAuthFailureLogger(log))
 	}
 	if cors.enabled() {
 		h = newCORSHandler(h, log, cors) // outermost: preflight unauthenticated, 401s carry CORS

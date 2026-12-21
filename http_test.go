@@ -173,15 +173,16 @@ func TestBearerAuthMiddleware(t *testing.T) {
 		header      string
 		wantStatus  int
 		wantReached bool
+		wantReason  string // failed-auth log reason; "" = no record
 	}{
-		{name: "no_header", header: "", wantStatus: http.StatusUnauthorized, wantReached: false},
-		{name: "scheme_only", header: "Bearer", wantStatus: http.StatusUnauthorized, wantReached: false},
-		{name: "empty_token", header: "Bearer ", wantStatus: http.StatusUnauthorized, wantReached: false},
-		{name: "wrong_scheme", header: "Basic abc", wantStatus: http.StatusUnauthorized, wantReached: false},
+		{name: "no_header", header: "", wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "missing"},
+		{name: "scheme_only", header: "Bearer", wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "malformed"},
+		{name: "empty_token", header: "Bearer ", wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "malformed"},
+		{name: "wrong_scheme", header: "Basic abc", wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "malformed"},
 		{name: "lowercase_scheme_accepted", header: "bearer " + token, wantStatus: http.StatusOK, wantReached: true},
-		{name: "wrong_token", header: "Bearer wrong", wantStatus: http.StatusUnauthorized, wantReached: false},
+		{name: "wrong_token", header: "Bearer wrong", wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "mismatch"},
 		{name: "correct_token", header: "Bearer " + token, wantStatus: http.StatusOK, wantReached: true},
-		{name: "double_space_token", header: "Bearer  " + token, wantStatus: http.StatusUnauthorized, wantReached: false},
+		{name: "double_space_token", header: "Bearer  " + token, wantStatus: http.StatusUnauthorized, wantReached: false, wantReason: "mismatch"},
 	}
 
 	for _, tt := range tests {
@@ -197,8 +198,24 @@ func TestBearerAuthMiddleware(t *testing.T) {
 				req.Header.Set("Authorization", tt.header)
 			}
 			rec := httptest.NewRecorder()
+			var logBuf bytes.Buffer
+			failures := newAuthFailureLogger(slog.New(newLogHandler(&logBuf, slog.LevelInfo)))
 
-			newBearerAuthHandler(next, token).ServeHTTP(rec, req)
+			newBearerAuthHandler(next, token, failures).ServeHTTP(rec, req)
+
+			logged := logBuf.String()
+			if tt.wantReason == "" {
+				if logged != "" {
+					t.Errorf("unexpected log for accepted request: %q", logged)
+				}
+			} else {
+				if !strings.Contains(logged, "WARN@") || !strings.Contains(logged, "HTTP auth failed") || !strings.Contains(logged, "reason="+tt.wantReason) {
+					t.Errorf("log = %q, want WARN HTTP auth failed with reason=%s", logged, tt.wantReason)
+				}
+				if got := strings.TrimPrefix(tt.header, "Bearer "); got != "" && got != tt.header && strings.Contains(logged, got) {
+					t.Errorf("log leaks the presented token: %q", logged)
+				}
+			}
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
@@ -1105,6 +1122,7 @@ func TestHTTPBodyReadDeadline(t *testing.T) {
 
 func TestHTTPSecurityPolicy(t *testing.T) {
 	t.Parallel()
+	const strongKey = "0123456789abcdef" // exactly minAPIKeyBytes
 	tests := []struct {
 		name         string
 		host         string
@@ -1113,13 +1131,14 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 		allowAll     bool
 		tls          bool
 		wantErr      bool
+		wantErrHas   []string // substrings expected in the error (default: escape hatch + host)
 		wantWarnings []string // substrings each expected in the joined warnings
 	}{
 		{name: "loopback no auth", host: "127.0.0.1"},
 		{name: "loopback 127 range", host: "127.0.0.2"},
 		{name: "loopback v6", host: "::1"},
 		{name: "loopback localhost", host: "localhost"},
-		{name: "remote with key cleartext", host: "0.0.0.0", apiKey: "s3cret", wantWarnings: []string{"cleartext"}},
+		{name: "remote with key cleartext", host: "0.0.0.0", apiKey: strongKey, wantWarnings: []string{"cleartext"}},
 		// The remote-bind case: no key, no escape hatch → refuse.
 		{name: "remote no auth refuses", host: "0.0.0.0", wantErr: true},
 		{name: "lan ip no auth refuses", host: "192.168.1.10", wantErr: true},
@@ -1134,9 +1153,16 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 		{name: "remote allow-all escape no tls", host: "0.0.0.0", acceptsRisk: true, allowAll: true, wantWarnings: []string{"UNAUTHENTICATED", "--allow-all-origins"}},
 		// Allow-all WITH a token is defensible: the preflight bypass does not
 		// bypass the auth on the real call.
-		{name: "loopback allow-all with key", host: "127.0.0.1", apiKey: "s3cret", allowAll: true},
+		{name: "loopback allow-all with key", host: "127.0.0.1", apiKey: strongKey, allowAll: true},
 		// M6: authenticated remote bind without TLS — cleartext credential.
-		{name: "remote key with tls", host: "0.0.0.0", apiKey: "s3cret", tls: true},
+		{name: "remote key with tls", host: "0.0.0.0", apiKey: strongKey, tls: true},
+		// #47: a short token is guessable online. Refused on a remote bind
+		// (even with TLS or --insecure-no-auth), only warned on loopback.
+		{name: "remote short key refuses", host: "0.0.0.0", apiKey: "s3cret", tls: true, wantErr: true, wantErrHas: []string{"6-byte", "16 bytes", "0.0.0.0"}},
+		{name: "remote short key escape hatch still refuses", host: "0.0.0.0", apiKey: "s3cret", tls: true, acceptsRisk: true, wantErr: true, wantErrHas: []string{"6-byte"}},
+		{name: "remote one byte short refuses", host: "0.0.0.0", apiKey: strongKey[1:], tls: true, wantErr: true, wantErrHas: []string{"15-byte"}},
+		{name: "loopback short key warns", host: "127.0.0.1", apiKey: "s3cret", wantWarnings: []string{"only 6 bytes"}},
+		{name: "localhost short key warns", host: "localhost", apiKey: "k", wantWarnings: []string{"only 1 bytes"}},
 	}
 
 	for _, tt := range tests {
@@ -1146,11 +1172,14 @@ func TestHTTPSecurityPolicy(t *testing.T) {
 				t.Fatalf("err = %v, wantErr = %v", err, tt.wantErr)
 			}
 			if tt.wantErr {
-				if !strings.Contains(err.Error(), "--insecure-no-auth") {
-					t.Errorf("error should mention the escape hatch: %v", err)
+				wantErrHas := tt.wantErrHas
+				if wantErrHas == nil {
+					wantErrHas = []string{"--insecure-no-auth", tt.host}
 				}
-				if !strings.Contains(err.Error(), tt.host) {
-					t.Errorf("error should name the host: %v", err)
+				for _, want := range wantErrHas {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q should contain %q", err, want)
+					}
 				}
 				return
 			}
@@ -1310,4 +1339,100 @@ func TestOriginSetPanicsOnUnvalidatedOrigin(t *testing.T) {
 		}
 	}()
 	corsConfig{origins: []string{"https://ok.example", "not-an-origin"}}.originSet()
+}
+
+// fakeClock is a manually advanced clock for authFailureLogger tests.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+func TestAuthFailureLoggerRecordShapeAndCap(t *testing.T) {
+	t.Parallel()
+	var logBuf bytes.Buffer
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	failures := newAuthFailureLogger(slog.New(newLogHandler(&logBuf, slog.LevelInfo)))
+	failures.now = clock.now
+
+	const secret = "the-correct-token-value"
+	handler := newBearerAuthHandler(http.NotFoundHandler(), secret, failures)
+	attempt := func(presented, ua string) {
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req.RemoteAddr = "203.0.113.7:51234"
+		req.Header.Set("Authorization", "Bearer "+presented)
+		req.Header.Set("User-Agent", ua)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	longUA := strings.Repeat("A", 4096)
+	attempt("guess-0001", longUA)
+	for i := 0; i < 5; i++ { // inside the interval: counted, not logged
+		clock.t = clock.t.Add(100 * time.Millisecond)
+		attempt("guess-burst", "burst")
+	}
+	clock.t = clock.t.Add(authFailureLogInterval)
+	attempt("guess-0002", "curl/8.0")
+
+	lines := strings.Split(strings.TrimSpace(logBuf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d records, want 2 (burst capped):\n%s", len(lines), logBuf.String())
+	}
+	first, second := lines[0], lines[1]
+	for _, want := range []string{"WARN@", "HTTP auth failed", "remoteAddr=203.0.113.7:51234", "reason=mismatch"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first record %q missing %q", first, want)
+		}
+	}
+	if strings.Contains(first, "suppressed=") {
+		t.Errorf("first record must not carry suppressed: %q", first)
+	}
+	if strings.Contains(first, strings.Repeat("A", maxUserAgentLogBytes+1)) || !strings.Contains(first, "userAgent="+strings.Repeat("A", maxUserAgentLogBytes)+"\u2026") {
+		t.Errorf("userAgent not bounded to %d bytes with marker: %q", maxUserAgentLogBytes, first)
+	}
+	if !strings.Contains(second, "suppressed=5") || !strings.Contains(second, "userAgent=curl/8.0") {
+		t.Errorf("second record %q, want suppressed=5 and userAgent=curl/8.0", second)
+	}
+	for _, leaked := range []string{"guess-", secret} {
+		if strings.Contains(logBuf.String(), leaked) {
+			t.Errorf("log contains token material %q:\n%s", leaked, logBuf.String())
+		}
+	}
+}
+
+func TestBuildHTTPHandlerLogsFailedAuth(t *testing.T) {
+	t.Parallel()
+	var logBuf syncBuffer
+	server := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, nil)
+	httpServer := httptest.NewServer(buildHTTPHandler(server, slog.New(newLogHandler(&logBuf, slog.LevelInfo)), "0123456789abcdef", corsConfig{}))
+	defer httpServer.Close()
+
+	resp, err := http.Post(httpServer.URL, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", resp.StatusCode)
+	}
+	if got := logBuf.String(); !strings.Contains(got, "HTTP auth failed") || !strings.Contains(got, "reason=missing") {
+		t.Errorf("log = %q, want a failed-auth record", got)
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for a server goroutine writing while the
+// test reads.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
