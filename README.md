@@ -121,7 +121,7 @@ Arguments are passed directly to the subprocess via `exec` — no shell is invol
 
 Validation covers keys and types, **not the content of values**. A value can look like a flag: `{"file": "--force"}` arrives as `--file --force`, and `{"offset": -5}` as `--offset -5`. A script that scans `"$@"` for flags, or a parser that guesses whether the next token is a value, can then act on an option the tool never declared. A prompt-injected model can use this to step outside the declared parameters (argument injection).
 
-The contract for scripts: **for a `string` or `number` parameter, the token after `--key` is always that key's value, whatever it contains.** Consume it unconditionally. `boolean` parameters are the exception: they arrive as a bare `--key` with no value (`{"force": true, "file": "data"}` becomes `--file data --force`), so consuming the next token would swallow the following option. Dispatch on the declared type of each key:
+The contract for scripts: **for a `string` or `number` parameter, the token after `--key` is always that key's value, whatever it contains.** Consume it unconditionally. `boolean` parameters are the exception: they arrive as a bare `--key` with no value (`{"dryrun": true, "file": "data"}` becomes `--dryrun --file data`), so consuming the next token would swallow the following option. Dispatch on the declared type of each key:
 
 ```bash
 while [ $# -gt 0 ]; do
