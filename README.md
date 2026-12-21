@@ -111,10 +111,32 @@ The server validates arguments against the tool's published JSON Schema **before
 - **Booleans:** `{"flag": true}` ➡️ `--flag` (bare flag); `{"flag": false}` ➡️ omitted entirely
 - Example: with `force` and `file` declared, `{"force": true, "file": "data.txt"}` becomes `--file data.txt --force`
 - **Arrays:** not accepted by declared parameters (`string`, `number`, `boolean` only)
-- **Security:** keys must match `^[a-zA-Z][a-zA-Z0-9_-]*$`; invalid keys are rejected to prevent injection
+- **Keys:** must match `^[a-zA-Z][a-zA-Z0-9_-]*$`; invalid keys are rejected, so a key can never smuggle in an extra flag
+- **Values are not restricted:** a string value is passed verbatim as its own argv element and may start with `-` (see [Parsing values safely](#parsing-values-safely))
 - **Deterministic ordering:** keys are sorted alphabetically before translation, so the CLI flag order is stable and never reflects the LLM's JSON key order
 
 Arguments are passed directly to the subprocess via `exec` — no shell is involved, so there is no shell injection.
+
+#### Parsing values safely
+
+Validation covers keys and types, **not the content of values**. A value can look like a flag: `{"file": "--force"}` arrives as `--file --force`, and `{"offset": -5}` as `--offset -5`. A script that scans `"$@"` for flags, or a parser that guesses whether the next token is a value, can then act on an option the tool never declared. A prompt-injected model can use this to step outside the declared parameters (argument injection).
+
+The contract for scripts: **the token after `--key` is always that key's value, whatever it contains.** Consume it unconditionally:
+
+```bash
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --file)  file="$2"; shift 2 ;;   # take $2 as-is, even if it starts with '-'
+    --force) force=1;   shift ;;     # boolean: bare flag, no value
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+```
+
+- Do not loop over `"$@"` matching flag names anywhere in the list (`for a in "$@"; do case $a in --force) …`) — a value equal to `--force` would match.
+- Reject unknown arguments instead of ignoring them.
+- Python `argparse` fails safe but strict: a value that starts with `-` (other than a negative number or a lone `-`) is rejected with `expected one argument`. That is not exploitable, but such values cannot reach the script; use a manual loop like the one above if they must.
+- When a value is used as a path or passed on to another command, end that command's options with `--` (`rm -- "$file"`), so a leading `-` is not read as an option there either.
 
 Scripts inherit the server's environment **except `MCP_COMMANDS_API_KEY`**: the bearer token guards the server and is never handed to a tool (or anything it spawns).
 
