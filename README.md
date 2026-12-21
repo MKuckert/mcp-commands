@@ -121,7 +121,7 @@ Arguments are passed directly to the subprocess via `exec` — no shell is invol
 
 Validation covers keys and types, **not the content of values**. A value can look like a flag: `{"file": "--force"}` arrives as `--file --force`, and `{"offset": -5}` as `--offset -5`. A script that scans `"$@"` for flags, or a parser that guesses whether the next token is a value, can then act on an option the tool never declared. A prompt-injected model can use this to step outside the declared parameters (argument injection).
 
-The contract for scripts: **the token after `--key` is always that key's value, whatever it contains.** Consume it unconditionally:
+The contract for scripts: **for a `string` or `number` parameter, the token after `--key` is always that key's value, whatever it contains.** Consume it unconditionally. `boolean` parameters are the exception: they arrive as a bare `--key` with no value (`{"force": true, "file": "data"}` becomes `--file data --force`), so consuming the next token would swallow the following option. Dispatch on the declared type of each key:
 
 ```bash
 while [ $# -gt 0 ]; do
@@ -135,7 +135,7 @@ done
 
 - Do not loop over `"$@"` matching flag names anywhere in the list (`for a in "$@"; do case $a in --force) …`) — a value equal to `--force` would match.
 - Reject unknown arguments instead of ignoring them.
-- Python `argparse` fails safe but strict: a value that starts with `-` (other than a negative number or a lone `-`) is rejected with `expected one argument`. That is not exploitable, but such values cannot reach the script; use a manual loop like the one above if they must.
+- Python `argparse` with the default arity (exactly one value) fails safe but strict: a value that starts with `-` (other than a negative number or a lone `-`) is rejected with `expected one argument`. That is not exploitable, but such values cannot reach the script; use a manual loop like the one above if they must. Optional or variable arity is **not** safe: with `nargs='?'` (or `'*'`), `--file --force` parses as `file=None, force=True`, which is exactly the injection above. Don't use those for declared parameters.
 - When a value is used as a path or passed on to another command, end that command's options with `--` (`rm -- "$file"`), so a leading `-` is not read as an option there either.
 
 Scripts inherit the server's environment **except `MCP_COMMANDS_API_KEY`**: the bearer token guards the server and is never handed to a tool (or anything it spawns).
